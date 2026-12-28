@@ -4,7 +4,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { GGG_BASE_URL, ITEMS_OUT_PATH, LEAGUES } from "./config.ts";
 import { fetchWithRetry } from "./http.ts";
 import type { ItemMeta } from "./schema.ts";
-import { runCatchUp } from "./store.ts";
+import { createIoCounter, runCatchUp } from "./store.ts";
 
 function initFirestore() {
   if (getApps().length === 0) {
@@ -33,15 +33,17 @@ async function main(): Promise<void> {
   const floorHour = Math.floor(Date.now() / 1000 / 3600) * 3600;
   const defaultStart = floorHour - 2 * 3600;
 
+  const io = createIoCounter();
   const summary = await runCatchUp(db, {
     leagues: LEAGUES,
     itemsMeta,
     fetchHour: fetchHourFromGgg,
     startHourIfEmpty: defaultStart,
     maxHoursPerRun: 48,
+    io,
   });
 
-  console.log(JSON.stringify(summary));
+  console.log(JSON.stringify({ ...summary, io }));
   if (summary.stoppedReason === "broken_response") {
     process.exitCode = 1;
   }

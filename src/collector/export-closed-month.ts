@@ -20,6 +20,10 @@ function previousUtcMonth(now = new Date()): string {
 async function main(): Promise<void> {
   const monthArg = process.argv.find((a) => /^\d{4}-\d{2}$/.test(a));
   const month = monthArg ?? previousUtcMonth();
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  if (month >= currentMonth) {
+    throw new Error(`Refusing to archive unclosed month ${month} (current UTC month is ${currentMonth}).`);
+  }
   const outRoot = path.join("public", "history");
 
   if (getApps().length === 0) {

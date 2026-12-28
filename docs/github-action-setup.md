@@ -30,6 +30,7 @@ gcloud services enable \
   sts.googleapis.com \
   cloudresourcemanager.googleapis.com \
   firestore.googleapis.com \
+  firebase.googleapis.com \
   firebasehosting.googleapis.com \
   --project="$PROJECT_ID"
 
