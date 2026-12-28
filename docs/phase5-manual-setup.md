@@ -7,7 +7,7 @@ Nothing runs automatically until the final push. The hourly collector **must nev
 1. Open [https://console.firebase.google.com/](https://console.firebase.google.com/) and sign in.
 2. Click **Create a project** (or **Add project**).
 3. Enter the project name `divview`.
-4. **Before clicking Continue / Create project**, edit the **Project ID** (it can never be changed later): click the small **pencil (Edit)** icon below **Project name** and set it to **`divview-poe2`** so the live address becomes **`https://divview-poe2.web.app`**.
+4. **Before clicking Continue / Create project**, edit the **Project ID** (it can never be changed later): click the small **pencil (Edit)** icon below **Project name** and set it to **`divview-poe2`**. The public address **`https://divview.web.app`** is added as a Hosting site inside `divview-poe2` (`"site": "divview"` in `firebase.json`).
 5. Keep or disable **Google Analytics** as preferred — DivView never loads Analytics, tracking, or cookies in the site.
 6. Click **Create project** and confirm the bottom-left plan badge reads **Spark plan** (no card attached).
 
@@ -50,10 +50,11 @@ Expected writes: ~2,835–2,850 (well under the 20,000/day Spark cap). Confirm `
 
 ```powershell
 $env:VITE_FIRESTORE_EMULATOR_HOST=""; $env:VITE_FIREBASE_PROJECT_ID="divview-poe2"; npm run build
+npx firebase hosting:sites:create divview --project divview-poe2
 npx firebase deploy --only hosting --project divview-poe2
 ```
 
-Verify **`https://divview-poe2.web.app`** loads rates, items, Hardcore, and light mode with zero errors.
+Verify **`https://divview.web.app`** loads rates, items, Hardcore, and light mode with zero errors.
 
 ## 6. Create an Empty GitHub Repository
 
