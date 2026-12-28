@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { hourText, plainChange, plainPrice, priceListText, type ListedItem, type ListedPrices } from "./price-list.ts";
+import { ANCHOR_IDS } from "./types.ts";
+
+const quote = (p: number): { p: number; c24: number; vDiv: number } => ({ p, c24: 0, vDiv: 1000 });
+const item = (n: string, over: Partial<ListedItem>): ListedItem => ({
+  id: `test/${n}`, n, cat: 3, pEx: 1, pDiv: 0.0027, pC: 0.05, c24: 0, anc: "e", u: 5, t: "s", ...over,
+});
+const data = (items: ListedItem[], league = "Conquerors of Wraeclast"): ListedPrices => ({
+  hourId: Date.UTC(2026, 11, 28, 23) / 1000,
+  league,
+  anchors: { divEx: quote(371.11), chaosEx: quote(19.695), divC: quote(19.71) },
+  items,
+});
+const rows = (text: string): string[] => text.split("\n").filter((l) => l.includes(" | ") && !l.startsWith("Item |"));
+
+test("prices keep four digits and never turn into 1e-7", () => {
+  assert.equal(plainPrice(1117954.4), "1117954");
+  assert.equal(plainPrice(371.11), "371.1");
+  assert.equal(plainPrice(100), "100");
+  assert.equal(plainPrice(20), "20");
+  assert.equal(plainPrice(1), "1");
+  assert.equal(plainPrice(0.0507469), "0.05075");
+  assert.equal(plainPrice(0.0000001234), "0.0000001234");
+  assert.equal(plainPrice(999.96), "1000");
+  assert.equal(plainPrice(null), "?");
+  assert.equal(plainPrice(0), "?");
+});
+
+test("changes carry their sign, and nothing is ever minus zero", () => {
+  assert.deepEqual([12.4, -50, -0.3, 0, null].map(plainChange), ["+12%", "-50%", "0%", "0%", "?"]);
+});
+
+test("the hour before midnight ends at 00:00", () => {
+  assert.equal(hourText(Date.UTC(2026, 11, 28, 23) / 1000), "2026-12-28 23:00 to 00:00 UTC");
+});
+
+test("the dearest item of a category comes first, with its trust in words", () => {
+  const text = priceListText(
+    data([
+      item("Cheap Rune", { pEx: 0.5, c24: -50, t: "t" }),
+      item("Dear Rune", { pEx: 19.695, pDiv: 0.050747, pC: 1, c24: 2, u: 11, t: "t" }),
+      item("Old Rune", { pEx: 3, t: "g", age: 5, u: 0, c24: 80 }),
+      item("Odd Rune", { pEx: 9, un: 1 }),
+      item("Some Orb", { cat: 0 }),
+    ]),
+  );
+  const runes = rows(text.slice(text.indexOf("## Runes")));
+  assert.deepEqual(runes, [
+    "Dear Rune | 19.7 | 0.05075 | 1 | +2% | 11 | few trades",
+    "Odd Rune | 9 | 0.0027 | 0.05 | 0% | 5 | unusual",
+    "Old Rune | 3 | 0.0027 | 0.05 | ? | 0 | no trades, price is 5 h old",
+    "Cheap Rune | 0.5 | 0.0027 | 0.05 | -50% | 5 | few trades",
+  ]);
+  assert.ok(text.indexOf("## Currency") < text.indexOf("## Runes"));
+  assert.ok(!text.includes("## Gems"), "empty categories are left out");
+});
+
+test("every item is listed once, also one of an unknown category", () => {
+  const items = [0, 1, 2, 3, 4, 5, 6, 9].map((cat) => item(`Item ${cat}`, { cat }));
+  assert.equal(rows(priceListText(data(items))).length, items.length);
+});
+
+test("Divine in Chaos uses their own market, as on the website", () => {
+  const text = priceListText(data([item("Divine Orb", { id: ANCHOR_IDS.DIVINE, cat: 0, pEx: 371.11, pDiv: 1, pC: 18.84 })]));
+  assert.ok(text.includes("Divine Orb | 371.1 | 1 | 19.71 |"));
+});
+
+test("says which league it is", () => {
+  assert.ok(priceListText(data([])).includes("(Softcore)"));
+  assert.ok(priceListText(data([], "HC Conquerors of Wraeclast")).includes("(Hardcore)"));
+});

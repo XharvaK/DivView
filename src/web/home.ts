@@ -347,6 +347,7 @@ function header(): void {
 }
 
 function showData(d: LatestDocPayload): void {
+  document.getElementById("page-text")?.remove();
   data = d;
   header();
   search.refresh();

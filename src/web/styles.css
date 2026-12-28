@@ -416,6 +416,7 @@ footer a { color: var(--gold); }
 .how-card { padding: 1.2rem 1.4rem; margin-bottom: 1rem; }
 .how-card h2 { margin-bottom: 0.5rem; }
 .how-card p + p { margin-top: 0.65rem; }
+.how-card a { color: var(--gold); }
 
 @media (max-width: 1240px) {
   header, .head-right { gap: 1.4rem; }

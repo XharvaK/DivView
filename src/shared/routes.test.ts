@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { homePath, pairPath, parseItemRoute, unitFromSlug } from "./routes.ts";
+import { canonicalPath, homePath, pageTitle, pairPath, parseItemRoute, unitFromSlug } from "./routes.ts";
 
 test("homePath returns / or /hc", () => {
   assert.equal(homePath("sc"), "/");
@@ -114,4 +114,23 @@ test("parseItemRoute handles clean paths, orb aliases, and invalid paths", () =>
   assert.equal(parseItemRoute("/divine/divine", "").invalidPath, true);
   assert.equal(parseItemRoute("/a/b/c", "").invalidPath, true);
   assert.equal(parseItemRoute("/foo/bar", "").invalidPath, true);
+});
+
+test("search engines get one address per item, and one per pair for the orbs", () => {
+  assert.equal(canonicalPath("fracturing-orb", "chaos", "sc"), "/fracturing-orb");
+  assert.equal(canonicalPath("fracturing-orb", "ex", "hc"), "/hc/fracturing-orb");
+  assert.equal(canonicalPath("divine-orb", "chaos", "sc"), "/divine/chaos");
+  assert.equal(canonicalPath("exalted-orb", "div", "hc"), "/hc/exalted/divine");
+});
+
+test("a canonical address opens the item it was made for", () => {
+  for (const [slug, unit] of [["fracturing-orb", null], ["divine-orb", "chaos"], ["exalted-orb", "div"]] as const) {
+    const r = parseItemRoute(canonicalPath(slug, unit ?? "ex", "hc"), "");
+    assert.deepEqual([r.wanted, r.unit, r.flip, r.league, r.invalidPath], [slug, unit, false, "hc", false]);
+  }
+});
+
+test("titles start with the item", () => {
+  assert.equal(pageTitle("fracturing-orb", "Fracturing Orb", "ex", "sc"), "Fracturing Orb price · PoE2 · DivView");
+  assert.equal(pageTitle("divine-orb", "Divine Orb", "ex", "hc"), "Divine Orb to Exalted price · PoE2 Hardcore · DivView");
 });

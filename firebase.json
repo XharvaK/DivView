@@ -12,7 +12,7 @@
     "rewrites": [
       { "source": "/hc", "destination": "/index.html" },
       { "source": "/hc/", "destination": "/index.html" },
-      { "source": "**", "destination": "/item.html" }
+      { "regex": "^/[^.]*$", "destination": "/item.html" }
     ],
     "headers": [
       {

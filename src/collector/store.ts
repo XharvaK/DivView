@@ -1,4 +1,5 @@
 import type { Firestore } from "firebase-admin/firestore";
+import { priceListId, priceListText } from "../shared/price-list.ts";
 import { computeLeagueSeries, getTrustThresholds } from "../shared/pricing.ts";
 import {
   ANCHOR_IDS,
@@ -603,6 +604,11 @@ export async function processValidatedHour(
         updatedAtMs: nowMs,
         payloadGz: encodeGz(latestPayload),
       },
+    });
+    // The same prices as plain text for AI assistants. The website itself never loads this one.
+    ops.push({
+      refPath: `latest/${priceListId(lSlug)}`,
+      data: { hourId, league, updatedAtMs: nowMs, text: priceListText(latestPayload) },
     });
 
     // 3. Today docs grouped by category (gzip Bytes, idempotent overwrite keyed by hourId).

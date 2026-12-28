@@ -118,3 +118,9 @@ One-time setup by the repository owner:
 3. **Actions -> Collect Hourly PoE2 Prices -> Run workflow** once, to get it going.
 
 Without the wait timer the job stops with an error on purpose. If the chain is ever interrupted, step 3 or the next scheduled run picks it up again, and up to 48 missed hours are filled in. Two chains cannot run side by side, because an older run leaves the next start to a newer one.
+
+## 6. What search engines and AI assistants read
+
+- **Plain price list:** every collection also writes `latest/<league>-prices` in Firestore: all prices of the league as readable text. The website never loads it.
+- **Pages with text:** `npm run build` ends with `src/publish/pages.ts`. It loads the current prices and writes one page per item and league, `sitemap.xml`, `robots.txt` and `llms.txt` into `dist/`. So the build needs an internet connection, and plain `vite build` alone is not enough for a deploy.
+- The numbers in those pages are from the time of the last deploy and say so. They point to the plain price list for the newest ones.

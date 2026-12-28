@@ -36,6 +36,21 @@ export function shortSlug(slug: string): string {
   return u ? ORB_PATH_SLUG[u] : slug;
 }
 
+export const SITE_URL = "https://divview.web.app";
+
+/** The one address of an item for search engines. The three orbs have one for each pair. */
+export function canonicalPath(itemSlug: string, unit: Unit, league: LeagueKey): string {
+  return pairPath({ itemSlug, unit, flip: false, league });
+}
+
+const ORB_TITLES: Readonly<Record<Unit, string>> = { div: "Divine", ex: "Exalted", chaos: "Chaos" };
+
+/** Tab and search result title. The item comes first, because tabs cut off the end. */
+export function pageTitle(itemSlug: string, name: string, unit: Unit, league: LeagueKey): string {
+  const what = unitFromSlug(itemSlug) === null ? `${name} price` : `${name} to ${ORB_TITLES[unit]} price`;
+  return `${what} · PoE2${league === "hc" ? " Hardcore" : ""} · DivView`;
+}
+
 export function homePath(league: LeagueKey): string {
   return league === "hc" ? "/hc" : "/";
 }

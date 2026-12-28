@@ -214,6 +214,10 @@ test("48-hour catch-up (SC + HC) crosses 2 UTC midnights cleanly and reports IO"
   assert.ok(latest.movers.down.length > 0, "Expected populated Falling movers");
   assert.ok(latest.items.every((it) => it.s.length > 0), "Expected slug on every item");
 
+  const list = (await adminDb.doc("latest/conquerors-of-wraeclast-prices").get()).data();
+  assert.equal(list?.hourId, latest.hourId, "Expected the plain price list to be of the same hour");
+  assert.ok(latest.items.every((it) => (list?.text as string).includes(`\n${it.n} | `)), "Expected every item in the plain price list");
+
   const todayCurr = decodeDocPayload<TodayCategoryPayload>(
     (await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data(),
   );

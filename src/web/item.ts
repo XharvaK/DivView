@@ -2,7 +2,7 @@ import "./styles.css";
 import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/best-time.ts";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
-import { homePath, pairPath, parseItemRoute } from "../shared/routes.ts";
+import { SITE_URL, canonicalPath, homePath, pageTitle, pairPath, parseItemRoute } from "../shared/routes.ts";
 import { changeIn, invertChange, priceIn } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
@@ -387,6 +387,7 @@ function renderAll(): void {
 }
 
 function useLatest(data: LatestDocPayload): void {
+  document.getElementById("page-text")?.remove();
   latest = data;
   store = new SeriesStore(league, data.hourId);
   header();
@@ -394,10 +395,25 @@ function useLatest(data: LatestDocPayload): void {
   showItem();
 }
 
+/** Tells search engines which address counts, or that there is nothing to list here. */
+function setCanonical(path: string | null): void {
+  document.head.querySelectorAll('link[rel="canonical"], meta[name="robots"]').forEach((el) => el.remove());
+  const el = document.createElement(path === null ? "meta" : "link");
+  if (path === null) {
+    el.setAttribute("name", "robots");
+    el.setAttribute("content", "noindex");
+  } else {
+    el.setAttribute("rel", "canonical");
+    el.setAttribute("href", SITE_URL + path);
+  }
+  document.head.append(el);
+}
+
 function showItem(): void {
   habits = null;
   if (invalidPath) {
     document.title = "DivView";
+    setCanonical(null);
     showState(
       `<h1>This page does not exist</h1><p>Search for an item above, or go to <a href="${homePath(league)}">all items</a>.</p>`,
     );
@@ -406,6 +422,7 @@ function showItem(): void {
   item = findItem(wanted) ?? null;
   if (!item) {
     document.title = "DivView";
+    setCanonical(null);
     showState(
       `<h1>Not traded here</h1><p>There is no item called “${esc(wanted)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${homePath(league)}">all items</a>.</p>`,
     );
@@ -413,7 +430,8 @@ function showItem(): void {
   }
   wanted = item.s;
   rememberItem(item.s);
-  document.title = `${item.n} · DivView`;
+  document.title = pageTitle(item.s, item.n, activeUnit(item), league);
+  setCanonical(canonicalPath(item.s, activeUnit(item), league));
   syncUrl();
   renderAll();
 }
