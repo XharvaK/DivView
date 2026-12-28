@@ -79,6 +79,7 @@ export interface ItemHourGap {
   selectedAnchor: AnchorId;
   anchorChanged: boolean;
   previousAnchor: AnchorId | null;
+  anchorHours24h: number;
   anchorVolume24hDiv: number;
   altMarkets: MarketQuote[];
   lastKnown: LastKnownPrice | null;
@@ -101,7 +102,10 @@ export interface ItemHourPrice {
   altMarkets: MarketQuote[];
   anchorChanged: boolean;
   previousAnchor: AnchorId | null;
+  anchorHours24h: number | null;
   anchorVolume24hDiv: number | null;
+  median24hEx: number | null;
+  isUnusual: boolean;
 }
 
 export interface HourLeagueSnapshot {

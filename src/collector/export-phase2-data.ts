@@ -120,9 +120,9 @@ async function main(): Promise<void> {
   }> = [];
 
   for (const [id, curr] of Object.entries(latest.items)) {
-    if (ANCHOR_SET.has(id) || curr.trust !== "solid") continue;
+    if (ANCHOR_SET.has(id) || curr.trust !== "solid" || curr.isUnusual) continue;
     const old = prev24h.items[id];
-    if (!old || old.trust !== "solid") continue;
+    if (!old || old.trust !== "solid" || old.isUnusual) continue;
     const change = pct(curr.priceInExalted, old.priceInExalted);
     if (change === null || curr.priceInExalted === null || curr.volumeInDivine === null) continue;
     const info = itemsMeta[id];
@@ -251,7 +251,10 @@ async function main(): Promise<void> {
         units: curr.itemVolume,
         sourceAnchor: shortAnchor(curr.sourceAnchor),
         anchorChanged: curr.anchorChanged,
+        anchorHours24h: curr.anchorHours24h,
         anchorVolume24hDiv: curr.anchorVolume24hDiv !== null ? Number(curr.anchorVolume24hDiv.toFixed(1)) : null,
+        median24hEx: curr.median24hEx !== null ? Number(curr.median24hEx.toPrecision(6)) : null,
+        isUnusual: curr.isUnusual,
         gapAgeHours: null as number | null,
         altTradesCount: curr.altMarkets.length,
         lastKnownPriceEx: null as number | null,
@@ -283,7 +286,10 @@ async function main(): Promise<void> {
         units: 0,
         sourceAnchor: shortAnchor(gap.selectedAnchor),
         anchorChanged: gap.anchorChanged,
+        anchorHours24h: gap.anchorHours24h,
         anchorVolume24hDiv: Number(gap.anchorVolume24hDiv.toFixed(1)),
+        median24hEx: null as number | null,
+        isUnusual: false,
         gapAgeHours: gap.lastKnown?.ageHours ?? null,
         altTradesCount: gap.altMarkets.length,
         lastKnownPriceEx: gap.lastKnown?.priceInExalted != null ? Number(gap.lastKnown.priceInExalted.toPrecision(6)) : null,
@@ -332,6 +338,8 @@ async function main(): Promise<void> {
             anchorChanged: it.anchorChanged,
             previousAnchor: it.previousAnchor ? shortAnchor(it.previousAnchor) : null,
             trust: it.trust,
+            isUnusual: it.isUnusual,
+            median24hEx: it.median24hEx !== null ? Number(it.median24hEx.toPrecision(5)) : null,
             isGap: false,
             altCount: it.altMarkets.length,
           };
@@ -353,6 +361,8 @@ async function main(): Promise<void> {
           anchorChanged: gap?.anchorChanged ?? false,
           previousAnchor: gap?.previousAnchor ? shortAnchor(gap.previousAnchor) : null,
           trust: "no_trade" as const,
+          isUnusual: false,
+          median24hEx: null,
           isGap: true,
           altCount: gap?.altMarkets.length ?? 0,
         };

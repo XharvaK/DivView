@@ -377,7 +377,10 @@ function populateAnchorItems(
       altMarkets: alts,
       anchorChanged: false,
       previousAnchor: null,
+      anchorHours24h: null,
       anchorVolume24hDiv: null,
+      median24hEx: null,
+      isUnusual: false,
     };
   }
 
@@ -422,7 +425,10 @@ function populateAnchorItems(
       altMarkets: alts,
       anchorChanged: false,
       previousAnchor: null,
+      anchorHours24h: null,
       anchorVolume24hDiv: null,
+      median24hEx: null,
+      isUnusual: false,
     };
   }
 
@@ -480,7 +486,10 @@ function populateAnchorItems(
       altMarkets: alts,
       anchorChanged: false,
       previousAnchor: null,
+      anchorHours24h: null,
       anchorVolume24hDiv: null,
+      median24hEx: null,
+      isUnusual: false,
     };
   }
 }
@@ -542,7 +551,10 @@ export function computeLeagueHour(
       altMarkets,
       anchorChanged: false,
       previousAnchor: null,
+      anchorHours24h: null,
       anchorVolume24hDiv: null,
+      median24hEx: null,
+      isUnusual: false,
     };
   }
 
@@ -558,12 +570,18 @@ export function computeLeagueHour(
 }
 
 interface AnchorWindowTotals {
+  hours: Record<AnchorId, number>;
   div: Record<AnchorId, number>;
   ex: Record<AnchorId, number>;
 }
 
 function makeEmptyTotals(): AnchorWindowTotals {
   return {
+    hours: {
+      [ANCHOR_IDS.DIVINE]: 0,
+      [ANCHOR_IDS.CHAOS]: 0,
+      [ANCHOR_IDS.EXALTED]: 0,
+    },
     div: {
       [ANCHOR_IDS.DIVINE]: 0,
       [ANCHOR_IDS.CHAOS]: 0,
@@ -579,6 +597,7 @@ function makeEmptyTotals(): AnchorWindowTotals {
 
 function pick24hAnchor(totals: AnchorWindowTotals): {
   anchorId: AnchorId;
+  hours24h: number;
   volume24hDiv: number;
 } {
   const maxDiv = Math.max(
@@ -586,23 +605,41 @@ function pick24hAnchor(totals: AnchorWindowTotals): {
     totals.div[ANCHOR_IDS.CHAOS],
     totals.div[ANCHOR_IDS.EXALTED],
   );
-  const useDiv = maxDiv > 0;
+  const useDivTieBreak = maxDiv > 0;
   let bestAnchor: AnchorId = ANCHOR_TIE_ORDER[0]!;
-  let bestScore = -1;
+  let bestHours = -1;
+  let bestVol = -1;
   for (const a of ANCHOR_TIE_ORDER) {
-    const score = useDiv ? totals.div[a] : totals.ex[a];
-    if (score > bestScore) {
-      bestScore = score;
+    const h = totals.hours[a];
+    const v = useDivTieBreak ? totals.div[a] : totals.ex[a];
+    if (h > bestHours || (h === bestHours && v > bestVol)) {
+      bestHours = h;
+      bestVol = v;
       bestAnchor = a;
     }
   }
-  return { anchorId: bestAnchor, volume24hDiv: totals.div[bestAnchor] };
+  return {
+    anchorId: bestAnchor,
+    hours24h: totals.hours[bestAnchor],
+    volume24hDiv: totals.div[bestAnchor],
+  };
+}
+
+function computeMedian(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid]!;
+  }
+  return (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 /**
- * Computes hourly snapshots using a trailing 24h anchor ([h - 23h, h], never future hours).
+ * Computes hourly snapshots using a trailing 24h anchor ([h - 23h, h], never future hours):
+ * picks the market with trades in the most distinct hours, breaking ties by Divine volume.
  * If an item's 24h anchor did not trade in hour h, records a gap with last known price and age
- * instead of jumping to another market.
+ * instead of jumping to another market. Flags prices >5x away from trailing 24h median as unusual.
  */
 export function computeLeagueSeries(
   hours: ReadonlyArray<{ hourId: number; markets: readonly RawMarketRecord[] }>,
@@ -613,6 +650,7 @@ export function computeLeagueSeries(
   const windowEntries: Array<{ hourId: number; directQuotesByItem: Map<string, MarketQuote[]> }> = [];
   const previousAnchorByItem = new Map<string, AnchorId>();
   const lastKnownByItem = new Map<string, Omit<LastKnownPrice, "ageHours">>();
+  const priceHistoryByItem = new Map<string, Array<{ hourId: number; priceEx: number }>>();
   const snapshots: HourLeagueSnapshot[] = [];
 
   for (const { hourId, markets } of sorted) {
@@ -628,7 +666,7 @@ export function computeLeagueSeries(
     }
     windowEntries.push({ hourId, directQuotesByItem: core.directQuotesByItem });
 
-    // Sum trailing 24h volume per (item, anchor) strictly over [hourId - 23h, hourId].
+    // Count distinct traded hours and sum volume per (item, anchor) strictly over [hourId - 23h, hourId].
     const totalsByItem = new Map<string, AnchorWindowTotals>();
     for (const entry of windowEntries) {
       for (const [itemId, quotes] of entry.directQuotesByItem) {
@@ -637,7 +675,12 @@ export function computeLeagueSeries(
           totals = makeEmptyTotals();
           totalsByItem.set(itemId, totals);
         }
+        const seenAnchors = new Set<AnchorId>();
         for (const q of quotes) {
+          if (!seenAnchors.has(q.anchorId)) {
+            seenAnchors.add(q.anchorId);
+            totals.hours[q.anchorId] += 1;
+          }
           if (q.volumeInDivine !== null && Number.isFinite(q.volumeInDivine)) {
             totals.div[q.anchorId] += q.volumeInDivine;
           }
@@ -665,7 +708,7 @@ export function computeLeagueSeries(
     const divInChaos = core.rawDivChaos?.price ?? null;
 
     for (const [itemId, totals] of totalsByItem) {
-      const { anchorId: selectedAnchor, volume24hDiv } = pick24hAnchor(totals);
+      const { anchorId: selectedAnchor, hours24h, volume24hDiv } = pick24hAnchor(totals);
       const previousAnchor = previousAnchorByItem.get(itemId) ?? null;
       const anchorChanged = previousAnchor !== null && previousAnchor !== selectedAnchor;
 
@@ -681,6 +724,25 @@ export function computeLeagueSeries(
           chaosInEx,
           divInChaos,
         );
+
+        let median24hEx: number | null = null;
+        let isUnusual = false;
+        if (converted.priceInExalted !== null && isPositiveFinite(converted.priceInExalted)) {
+          const hist = priceHistoryByItem.get(itemId) ?? [];
+          while (hist.length > 0 && hist[0]!.hourId < windowStart) {
+            hist.shift();
+          }
+          hist.push({ hourId, priceEx: converted.priceInExalted });
+          priceHistoryByItem.set(itemId, hist);
+          if (hist.length >= 3) {
+            median24hEx = computeMedian(hist.map((e) => e.priceEx));
+            if (median24hEx !== null && median24hEx > 0) {
+              const ratio = converted.priceInExalted / median24hEx;
+              isUnusual = ratio > 5 || ratio < 0.2;
+            }
+          }
+        }
+
         items[itemId] = {
           itemId,
           priceInExalted: converted.priceInExalted,
@@ -703,7 +765,10 @@ export function computeLeagueSeries(
           altMarkets,
           anchorChanged,
           previousAnchor,
+          anchorHours24h: hours24h,
           anchorVolume24hDiv: volume24hDiv,
+          median24hEx,
+          isUnusual,
         };
         lastKnownByItem.set(itemId, {
           hourId,
@@ -725,6 +790,7 @@ export function computeLeagueSeries(
           selectedAnchor,
           anchorChanged,
           previousAnchor,
+          anchorHours24h: hours24h,
           anchorVolume24hDiv: volume24hDiv,
           altMarkets,
           lastKnown,

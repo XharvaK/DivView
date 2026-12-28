@@ -330,31 +330,96 @@ test("missing trade in 24h anchor creates a gap with lastKnown age instead of ju
 test("24h anchor expires volumes older than 24 hours", () => {
   const base = 1798400000;
   const hours = [];
-  // Hour 0: massive Exalted volume (100 Div = 30000 Ex).
+  // Hour 0: 1h on Exalted (100 Div). Hours 1..2: 2h on Chaos (1 Div each).
+  // Wait — under most-distinct-hours, Chaos already has 2 hours by Hour 2!
+  // So give Exalted 3 distinct hours (0,1,2) and Chaos 3 distinct hours (3,4,5) with higher volume on Chaos after Hour 0 expires.
+  // Actually cleaner: Exalted trades at Hours 0,1 (2 hours, 10 Div each), Chaos trades at Hours 1,2 (2 hours, 1 Div each) -> tie broken by Div (Exalted wins).
+  // At Hour 24, Hour 0 falls out of [1, 24]: Exalted has 1 hour, Chaos has 2 hours -> Chaos wins!
   hours.push({
     hourId: base,
-    markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 30000)],
+    markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 3000)],
   });
-  // Hours 1..23: small Chaos volume (1 Div = 20 C each -> 23 Div total).
-  for (let i = 1; i <= 23; i++) {
+  hours.push({
+    hourId: base + 3600,
+    markets: [
+      ...makeAnchors(),
+      makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 3000),
+      makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20),
+    ],
+  });
+  for (let i = 2; i <= 23; i++) {
     hours.push({
       hourId: base + i * 3600,
-      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20)],
+      markets: [...makeAnchors()],
     });
   }
-  // Hour 24: Hour 0 falls out of [24-23, 24] = [1, 24]; Chaos (24 Div) wins!
   hours.push({
     hourId: base + 24 * 3600,
     markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20)],
   });
 
   const snaps = computeLeagueSeries(hours, LEAGUE);
-  // Hour 23 still includes Hour 0 (100 Div on Exalted vs 23 Div on Chaos), so no Exalted trade is a gap.
+  // Hour 23 includes [0..23]: Exalted 2h (20 Div) vs Chaos 1h (1 Div) -> Exalted wins, no trade => gap.
   assert.equal(snaps[23]?.items[TEST_ITEM], undefined);
   assert.equal(snaps[23]?.gaps[TEST_ITEM]?.selectedAnchor, ANCHOR_IDS.EXALTED);
+  // Hour 24 covers [1..24]: Hour 0 dropped out, Chaos 2h vs Exalted 1h -> Chaos wins and switches!
   assert.equal(snaps[24]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
   assert.equal(snaps[24]?.items[TEST_ITEM]?.anchorChanged, true);
   assert.equal(snaps[24]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.EXALTED);
+  assert.equal(snaps[24]?.items[TEST_ITEM]?.anchorHours24h, 2);
+});
+
+test("most distinct traded hours beats one absurd high-volume trade (Lesser Essence of Seeking case)", () => {
+  const seekingId = "Metadata/Items/Currency/CurrencyLesserEssenceCritical";
+  const base = 1798400000;
+  const hours = [];
+  // 10 hours on Exalted at ~8.3 Ex each (~0.5 Div/h total 5 Div), plus 1 absurd 222-Div Divine trade.
+  for (let i = 0; i < 10; i++) {
+    const markets = [...makeAnchors(350, 18, 19.5), makePair(seekingId, ANCHOR_IDS.EXALTED, 18, 150)];
+    if (i === 5) {
+      markets.push(makePair(seekingId, ANCHOR_IDS.DIVINE, 1, 222));
+    }
+    hours.push({ hourId: base + i * 3600, markets });
+  }
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  const last = snaps[9]?.items[seekingId];
+  assert.ok(last !== undefined);
+  assert.equal(last.sourceAnchor, ANCHOR_IDS.EXALTED);
+  assert.equal(last.anchorHours24h, 10);
+  assert.ok(Math.abs((last.priceInExalted ?? 0) - 150 / 18) < 1e-6);
+  assert.equal(last.isUnusual, false);
+});
+
+test("equal distinct traded hours breaks tie by Divine volume", () => {
+  const base = 1798400000;
+  const hours = [
+    {
+      hourId: base,
+      markets: [
+        ...makeAnchors(300, 15, 20),
+        makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 300), // 1 Div
+        makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 10, 60), // 3 Div
+      ],
+    },
+  ];
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.anchorHours24h, 1);
+});
+
+test("prices >5x above or <1/5 below 24h median are flagged as unusual", () => {
+  const base = 1798400000;
+  const hours = [
+    { hourId: base, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 100)] }, // 10 Ex
+    { hourId: base + 3600, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 110)] }, // 11 Ex
+    { hourId: base + 7200, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 100)] }, // 10 Ex
+    { hourId: base + 10800, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 600)] }, // 60 Ex (>5x median 10.5)
+    { hourId: base + 14400, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 10, 15)] }, // 1.5 Ex (<0.2x median 10)
+  ];
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  assert.equal(snaps[2]?.items[TEST_ITEM]?.isUnusual, false);
+  assert.equal(snaps[3]?.items[TEST_ITEM]?.isUnusual, true);
+  assert.equal(snaps[4]?.items[TEST_ITEM]?.isUnusual, true);
 });
 
 test("unified 25 Div/h solid threshold applies to both SC and HC", () => {

@@ -381,3 +381,24 @@ Updated after Phase 1 review:
 | Ancient Liquid Disgust | 360.77 Ex (div, 2.00 Div, thin) | **1.28 Ex** (ex, 0.54 Div, thin; 24h vol 17.16 Div) |
 | Rune of Reach | 2525.38 Ex (div, 14.00 Div, thin) | **29.99 Ex** (chaos, 4.97 Div, thin; 24h vol 130.30 Div) |
 | Omen of the Sovereign | 10.12 Ex (div, 3.00 Div, thin) | **1.53 Ex** (chaos, 2.74 Div, thin; 24h vol 41.28 Div) |
+
+## 8. Addendum 2 — Most-Hours-Traded 24h Anchor & >5x Unusual Flag
+
+Updated after Design C review:
+
+- **Anchor rule:** Market (`div`, `chaos`, `ex`) with trades in the **most distinct hours** over `[h - 23h, h]` (never future hours). Volume in Divine only breaks ties (deterministic order `div > chaos > ex` if still tied).
+- **Unusual price flag (`isUnusual`):** Prices `> 5x` or `< 0.2x` the item's own trailing 24h median (when at least 3 priced hours exist) are flagged `isUnusual = true`, excluded from Rising/Falling and chart Y-axis scaling while preserved in raw data.
+- **Solid limit:** stays `25 Div/h` in both leagues.
+- **Verified results (48h window, hour `1798470000`):**
+  - **SC (`Conquerors of Wraeclast`):** `677` priced, **`313`** solid, `364` thin, **`1`** gap with alt trade (`15` total gaps across 24h), `>2x` h2h jumps **`4.9%`** (1,536 / 31,299), unusual **`16`** in latest hour (`515` across 48h).
+  - **HC (`HC Conquerors of Wraeclast`):** `360` priced, **`42`** solid, `318` thin, **`17`** gaps with alt trade (`261` total gaps across 24h), `>2x` h2h jumps **`6.9%`** (865 / 12,551), unusual **`7`** in latest hour (`166` across 48h).
+
+| Item | 1h-deepest | Volume-first 24h | Most-hours 24h (current) |
+|---|---|---|---|
+| Lesser Essence of Seeking | 8.33 Ex (ex) | GAP (222 Div / 78,388 Ex last) | **8.33 Ex** (ex, 21h, 0.07 Div, thin) |
+| Ancient Liquid Disgust | 360.77 Ex (div) | 1.28 Ex (ex) | **1.28 Ex** (ex, 24h, 0.54 Div, thin) |
+| Rune of Reach | 2525.38 Ex (div) | 29.99 Ex (chaos) | **29.99 Ex** (chaos, 24h, 4.97 Div, thin) |
+| Omen of the Sovereign | 10.12 Ex (div) | 1.53 Ex (chaos) | **1.53 Ex** (chaos, 24h, 2.74 Div, thin) |
+
+- **Icon source audit (zero downloads):** RePoE `visual_identity.dds_file` covers **718 / 718** observed 48h SC+HC items (**0 missing**), deduplicating to **651** unique `.dds` paths (`https://image.ggpk.exposed/poe2/<dds_file>?format=webp`).
+
