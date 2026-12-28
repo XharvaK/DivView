@@ -2,24 +2,23 @@ name: Collect Hourly PoE2 Prices
 
 on:
   schedule:
-    # Four tries an hour, away from minute 0, because GitHub delays or drops scheduled runs when it is
-    # busy. A run that finds no new finished hour ends at once, and one run catches up missed hours.
-    # If GitHub ever stops starting these while runs by hand still work, change this line on the
-    # default branch: that restarts the schedule.
+    # A second way in, besides the "next" job below, because GitHub may delay or drop scheduled runs.
+    # A run that finds no new finished hour ends at once, and one run catches up missed hours.
     - cron: '12,27,42,57 * * * *'
   workflow_dispatch:
 
-# Never let two collector runs write to Firestore at the same time.
-concurrency:
-  group: divview-collector
-  cancel-in-progress: false
-
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   collect:
+    # Never let two collector runs write to Firestore at the same time.
+    concurrency:
+      group: divview-collector
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -45,3 +44,34 @@ jobs:
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
         run: npm run collect
+
+  # Every run starts the next one, so prices keep coming when GitHub's schedule does not fire.
+  # The pause comes from the wait timer of the "next-collection" environment (repository settings).
+  # No machine runs while it waits. After an interruption, one run by hand gets it going again.
+  next:
+    needs: collect
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: next-collection
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next collection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          started=$(gh api "$api/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          waited=$(( $(date +%s) - $(date -d "$started" +%s) ))
+          if [ "$waited" -lt 600 ]; then
+            echo "::error::Only $waited seconds since this run started. The environment next-collection needs a wait timer of 20 minutes. Stopping, or runs would follow each other without a pause."
+            exit 1
+          fi
+          newest=$(gh api "$api/workflows/collect.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number')
+          if [ "$newest" -gt "$GITHUB_RUN_NUMBER" ]; then
+            echo "Run $newest is newer and carries on. Nothing to start."
+            exit 0
+          fi
+          gh api -X POST "$api/workflows/collect.yml/dispatches" -f ref=main
+          echo "Started the next collection after $((waited / 60)) minutes."

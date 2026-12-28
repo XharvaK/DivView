@@ -285,6 +285,8 @@ async function drawChart(): Promise<void> {
   const months = currentMonths();
   const box = $("chart");
   box.setAttribute("aria-busy", "true");
+  const key = [league, it.id, u, flip, interval].join();
+  chart?.clearUnless(key);
   let points: HourPoint[];
   try {
     points = await store!.points(it, u, flip, months);
@@ -300,7 +302,7 @@ async function drawChart(): Promise<void> {
   const candles = buildCandles(points, interval);
   chart ??= new CandleChart(box, { needOlder: () => void loadOlder(), armed: renderTools });
   chart.update({
-    key: [league, it.id, u, flip, interval].join(),
+    key,
     candles,
     interval,
     unitLabel: flip ? it.n : ORB_NAMES[u],

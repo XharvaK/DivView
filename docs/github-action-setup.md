@@ -96,7 +96,7 @@ echo "GCP_HOSTING_DEPLOYER_SA=${DEPLOYER_SA}@${PROJECT_ID}.iam.gserviceaccount.c
 
 | Workflow | Schedule | GitHub token | GCP Service Account | Role |
 |---|---|---|---|---|
-| `.github/workflows/collect.yml` | `12,27,42,57 * * * *` | `contents: read`, `id-token: write` | `divview-collector` | `roles/datastore.user` |
+| `.github/workflows/collect.yml` | every ~20 minutes by itself (section 5), plus `12,27,42,57 * * * *` | `contents: read`, `id-token: write`; job `next`: `actions: write` | `divview-collector` | `roles/datastore.user` |
 | `.github/workflows/monthly-archive.yml` | `15 3 2 * *` (2nd of month, 03:15 UTC) | `contents: write`, `id-token: write` | `divview-collector` (read closed month), then `divview-deployer` (publish Hosting) | `roles/datastore.user`, then `roles/firebasehosting.admin` |
 
 ## 4. 60-day public repo protection
@@ -106,3 +106,15 @@ GitHub disables scheduled workflows in public repositories after 60 consecutive 
 - **Automated prevention:** `monthly-archive.yml` commits the closed previous month into `public/history/` once a month (every ~30 days), which is genuine repository activity and keeps the 60-day timer reset.
 - **Note on GitHub branch protection:** If you later enable branch protection on `main`, either allow the workflow token to bypass for `public/history/` or switch to pushing a manual commit every <60 days.
 - **Manual fallback & detection:** GitHub emails the repo owner before disabling a scheduled workflow. Re-enable under **Actions -> workflow -> Enable workflow**. The site also shows a warning automatically whenever prices are older than 3 hours.
+
+## 5. Hourly prices without GitHub's schedule
+
+GitHub does not promise that scheduled runs start. So each collection starts the next one: the job `next` in `collect.yml` waits and then triggers the workflow again. GitHub allows this with the built-in token, no extra key is needed.
+
+One-time setup by the repository owner:
+
+1. **Settings -> Environments -> New environment**, name `next-collection`.
+2. Tick **Wait timer**, enter `20` minutes, **Save protection rules**. No machine runs during the wait.
+3. **Actions -> Collect Hourly PoE2 Prices -> Run workflow** once, to get it going.
+
+Without the wait timer the job stops with an error on purpose. If the chain is ever interrupted, step 3 or the next scheduled run picks it up again, and up to 48 missed hours are filled in. Two chains cannot run side by side, because an older run leaves the next start to a newer one.

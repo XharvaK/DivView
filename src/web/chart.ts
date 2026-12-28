@@ -144,6 +144,17 @@ export class CandleChart {
     }
   }
 
+  /** Takes the candles away when `key` is about to show something else, so they never stand under a wrong name. */
+  clearUnless(key: string): void {
+    if (!this.data || this.data.key === key) return;
+    this.data = null;
+    this.hover = null;
+    this.measure = null;
+    this.measuring = null;
+    this.svg.innerHTML = "";
+    this.readout.innerHTML = "";
+  }
+
   // ---------------------------------------------------------------- measuring
 
   /** While armed, the next two clicks or one drag measure a move. */
