@@ -17,6 +17,21 @@ const MIN_SLOTS = 12;
 /** Fewer candles than this stay at the right edge instead of being stretched across the chart. */
 const MIN_FILL = 5;
 
+/** Pixels within which a measured point jumps to a candle's own price. */
+const SNAP = 14;
+
+interface Spot {
+  tsSec: number;
+  price: number;
+}
+
+interface Measure {
+  from: Spot;
+  to: Spot;
+  /** False while the second point still follows the pointer. */
+  done: boolean;
+}
+
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n));
 const px = (n: number): string => n.toFixed(1);
 
@@ -25,6 +40,12 @@ function fmtPct(v: number): string {
   if (a < 0.05) return "0%";
   const txt = a >= 100 ? Math.round(a).toLocaleString("en-US") : a.toFixed(1);
   return `${v > 0 ? "+" : "−"}${txt}%`;
+}
+
+function howLong(sec: number): string {
+  const hours = Math.round(Math.abs(sec) / 3600);
+  if (hours < 48) return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  return `${Number((hours / 24).toFixed(1))} days`;
 }
 
 function dayLabel(tsSec: number, weekday = true): string {
@@ -44,7 +65,7 @@ function spanLabel(c: Candle, interval: Interval): string {
   return `${dayLabel(c.tsSec)}, ${formatLocalTime(c.tsSec)} to ${formatLocalTime(c.endSec)}`;
 }
 
-/** Candle chart that can be zoomed, dragged and read with a crosshair, keyboard included. */
+/** Candle chart that can be zoomed, dragged, measured and read with a crosshair, keyboard included. */
 export class CandleChart {
   private readonly svg: SVGSVGElement;
   private readonly readout: HTMLElement;
@@ -60,12 +81,23 @@ export class CandleChart {
   private labelChars = 0;
   private readonly host: HTMLElement;
   private readonly onNeedOlder: () => void;
+  private readonly onArmed: () => void;
+  private readonly spoken: HTMLElement;
+  private measure: Measure | null = null;
+  /** The pointer that sets a point right now, and where it went down. */
+  private measuring: { id: number; x: number; y: number; first: boolean } | null = null;
+  private isArmed = false;
+  /** Price at a height, as last drawn. */
+  private priceAt: ((y: number) => number) | null = null;
+  private heightOf: ((price: number) => number) | null = null;
 
-  constructor(host: HTMLElement, onNeedOlder: () => void) {
+  constructor(host: HTMLElement, on: { needOlder: () => void; armed: () => void }) {
     this.host = host;
-    this.onNeedOlder = onNeedOlder;
+    this.onNeedOlder = on.needOlder;
+    this.onArmed = on.armed;
     host.innerHTML = `<div class="readout" aria-live="polite"></div>
-      <svg tabindex="0" role="img" aria-label="Price chart"></svg>`;
+      <svg tabindex="0" role="img" aria-label="Price chart"></svg><p class="sr" aria-live="polite"></p>`;
+    this.spoken = host.querySelector(".sr")!;
     this.readout = host.querySelector(".readout")!;
     this.svg = host.querySelector("svg")!;
 
@@ -79,7 +111,17 @@ export class CandleChart {
       // A candle picked with the keyboard (no y) stays when the mouse moves away.
       if (e.pointerType === "mouse" && !this.gesture && this.hover?.y !== null) this.setHover(null);
     });
-    this.svg.addEventListener("dblclick", () => this.reset());
+    this.svg.addEventListener("dblclick", (e) => {
+      if (!e.shiftKey && !this.isArmed) this.reset();
+    });
+    this.svg.addEventListener("mousedown", (e) => {
+      // Holding Shift counts as using the keyboard, which would frame the chart on every click.
+      this.svg.classList.add("by-pointer");
+      // Shift and click would select the text of the page.
+      if (!e.shiftKey) return;
+      e.preventDefault();
+      this.svg.focus({ preventScroll: true });
+    });
     this.svg.addEventListener("keydown", (e) => this.onKey(e));
     this.svg.addEventListener("blur", () => this.setHover(null));
     new ResizeObserver(() => {
@@ -96,8 +138,98 @@ export class CandleChart {
       this.setView(this.offset, this.count);
     } else {
       this.hover = null;
+      this.measure = null;
+      this.measuring = null;
       this.reset();
     }
+  }
+
+  // ---------------------------------------------------------------- measuring
+
+  /** While armed, the next two clicks or one drag measure a move. */
+  get armed(): boolean {
+    return this.isArmed;
+  }
+
+  arm(on: boolean): void {
+    this.isArmed = on;
+    if (on) this.measure = null;
+    // A finger has to be able to move up and down without scrolling the page.
+    this.svg.classList.toggle("measuring", on);
+    this.onArmed();
+    this.schedule();
+  }
+
+  /** The candle's own price when the pointer is close to one, otherwise exactly where it points. */
+  private spotAt(x: number, y: number): Spot {
+    const c = this.data!.candles[this.indexAt(x)]!;
+    let price = this.priceAt?.(y) ?? c.close ?? 0;
+    let best = SNAP;
+    for (const v of [c.close, c.open, c.high, c.low]) {
+      const away = v === null || !this.heightOf ? Infinity : Math.abs(this.heightOf(v) - y);
+      if (away < best) [best, price] = [away, v!];
+    }
+    return { tsSec: c.tsSec, price };
+  }
+
+  private moveMeasure(p: { x: number; y: number }): void {
+    if (this.measure) this.measure = { ...this.measure, to: this.spotAt(p.x, p.y) };
+    this.setHover({ index: this.indexAt(p.x), y: p.y });
+  }
+
+  private endMeasure(): void {
+    if (this.measure) this.measure.done = true;
+    if (this.isArmed) this.arm(false);
+  }
+
+  private clearMeasure(): void {
+    this.measure = null;
+    this.measuring = null;
+    if (this.isArmed) this.arm(false);
+    this.schedule();
+  }
+
+  /** Last known price at a candle, for measuring with the keyboard. */
+  private closeSpot(index: number): Spot | null {
+    const c = this.data!.candles;
+    for (let i = index; i >= 0; i--) if (c[i]!.close !== null) return { tsSec: c[index]!.tsSec, price: c[i]!.close! };
+    return null;
+  }
+
+  private indexOf(tsSec: number): number {
+    return this.data!.candles.findLastIndex((c) => c.tsSec <= tsSec);
+  }
+
+  private drawMeasure(f: Frame, yOf: (v: number) => number): string {
+    const m = this.measure;
+    if (!m) return "";
+    const [i, j] = [this.indexOf(m.from.tsSec), this.indexOf(m.to.tsSec)];
+    const [x1, x2] = [f.xOf(i), f.xOf(j)];
+    const [y1, y2] = [yOf(m.from.price), yOf(m.to.price)];
+    const pct = (m.to.price / m.from.price - 1) * 100;
+    const cls = y2 <= y1 ? "rise" : "fall";
+    const left = Math.min(x1, x2);
+    const width = Math.abs(x2 - x1);
+    const top = Math.min(y1, y2);
+    const mid = left + width / 2;
+    const tip = y2 + (cls === "rise" ? 6 : -6);
+    const arrow =
+      Math.abs(y2 - y1) > 12
+        ? `<path d="M${px(mid)} ${px(y1)}V${px(y2)}M${px(mid - 5)} ${px(tip)}L${px(mid)} ${px(y2)}L${px(mid + 5)} ${px(tip)}"/>`
+        : "";
+    let out = `<g class="measure ${cls}" clip-path="url(#plot-clip)"><rect x="${px(left)}" y="${px(top)}" width="${px(width)}" height="${px(Math.abs(y2 - y1))}"/><path d="M${px(left - 3)} ${px(y1)}H${px(left + width + 3)}M${px(left - 3)} ${px(y2)}H${px(left + width + 3)}"/>${arrow}<circle cx="${px(x1)}" cy="${px(y1)}" r="3.5"/><circle cx="${px(x2)}" cy="${px(y2)}" r="3.5"/></g>`;
+    if (left > f.w || left + width < 0) return out;
+
+    const big = fmtPct(pct);
+    const small = `${fmtNum(m.from.price)} to ${fmtNum(m.to.price)}${i === j ? "" : `, ${howLong(m.to.tsSec - m.from.tsSec)}`}`;
+    const w = Math.max(small.length * 7 + 22, 84);
+    const h = 48;
+    const x = clamp(mid - w / 2, 2, f.w - w - 2);
+    // Beyond the second point, away from the arrow. Without room there, on the other side of the box.
+    const above = cls === "rise" ? y2 - h - 10 >= 2 : y2 + 10 + h > f.bottom;
+    const y = clamp(above ? top - h - 10 : top + Math.abs(y2 - y1) + 10, 2, f.bottom - h);
+    out += `<g class="measure-label ${cls}"><rect x="${px(x)}" y="${px(y)}" width="${px(w)}" height="${h}" rx="2"/><text class="big" x="${px(x + w / 2)}" y="${px(y + 21)}" text-anchor="middle">${big}</text><text x="${px(x + w / 2)}" y="${px(y + 39)}" text-anchor="middle">${small}</text></g>`;
+    return out;
   }
 
   // ---------------------------------------------------------------- view
@@ -190,7 +322,19 @@ export class CandleChart {
   }
 
   private onDown(e: PointerEvent): void {
-    if (!this.data || e.button !== 0) return;
+    if (!this.data || e.button !== 0 || this.measuring) return;
+    const waiting = this.measure !== null && !this.measure.done;
+    if ((e.shiftKey || this.isArmed || waiting) && this.priceAt && this.pointers.size === 0) {
+      const p = this.localPoint(e);
+      this.svg.setPointerCapture(e.pointerId);
+      if (!waiting) {
+        const from = this.spotAt(p.x, p.y);
+        this.measure = { from, to: from, done: false };
+      }
+      this.measuring = { id: e.pointerId, ...p, first: !waiting };
+      this.moveMeasure(p);
+      return;
+    }
     this.pointers.set(e.pointerId, this.localPoint(e));
     this.svg.setPointerCapture(e.pointerId);
     this.beginGesture(this.pointers.size > 1);
@@ -199,6 +343,11 @@ export class CandleChart {
   private onMove(e: PointerEvent): void {
     if (!this.data) return;
     const p = this.localPoint(e);
+    const waiting = this.measure !== null && !this.measure.done;
+    if (this.measuring ? this.measuring.id === e.pointerId : waiting && e.pointerType === "mouse") {
+      this.moveMeasure(p);
+      return;
+    }
     if (!this.pointers.has(e.pointerId) || !this.gesture) {
       if (e.pointerType === "mouse") this.setHover({ index: this.indexAt(p.x), y: p.y });
       return;
@@ -225,6 +374,16 @@ export class CandleChart {
   }
 
   private onUp(e: PointerEvent): void {
+    if (this.measuring) {
+      if (this.measuring.id !== e.pointerId) return;
+      const m = this.measuring;
+      const p = this.localPoint(e);
+      this.measuring = null;
+      if (e.type === "pointercancel") this.clearMeasure();
+      // Pressed and dragged, or the second of two clicks.
+      else if (!m.first || Math.hypot(p.x - m.x, p.y - m.y) > 6) this.endMeasure();
+      return;
+    }
     const tapped = this.gesture !== null && !this.gesture.moved && e.type === "pointerup";
     this.pointers.delete(e.pointerId);
     this.svg.classList.remove("dragging");
@@ -234,6 +393,7 @@ export class CandleChart {
     }
     this.gesture = null;
     if (tapped && this.data) {
+      this.measure = null;
       const p = this.localPoint(e);
       this.setHover({ index: this.indexAt(p.x), y: p.y });
     }
@@ -241,6 +401,7 @@ export class CandleChart {
 
   private onKey(e: KeyboardEvent): void {
     if (!this.data) return;
+    if (e.key !== "Shift") this.svg.classList.remove("by-pointer");
     const last = this.data.candles.length - 1;
     const at = this.hover?.index ?? last;
     let to: number | null = null;
@@ -250,10 +411,14 @@ export class CandleChart {
     else if (e.key === "End") to = last;
     else if (e.key === "+" || e.key === "=") this.zoom(0.8, this.plotWidth);
     else if (e.key === "-") this.zoom(1.25, this.plotWidth);
-    else if (e.key === "Escape") this.setHover(null);
+    else if (e.key === "Escape") {
+      this.clearMeasure();
+      this.setHover(null);
+    }
     else return;
     e.preventDefault();
     if (to === null) return;
+    if (!e.shiftKey) this.measure = null;
     const index = clamp(to, 0, last);
     const start = this.startSlot();
     if (index < start) this.setView(this.offset + (start - index), this.count);
@@ -261,6 +426,13 @@ export class CandleChart {
       this.setView(this.offset - (index - (start + this.count - 1)), this.count);
     }
     this.setHover({ index, y: null });
+    if (!e.shiftKey) return;
+    // Shift and an arrow key measure from the candle that was read before.
+    const from = this.measure?.done ? this.measure.from : this.closeSpot(at);
+    const end = this.closeSpot(index);
+    if (!from || !end) return;
+    this.measure = { from, to: end, done: true };
+    this.spoken.textContent = `${fmtPct((end.price / from.price - 1) * 100)} in ${howLong(end.tsSec - from.tsSec)}`;
   }
 
   private setHover(next: { index: number; y: number | null } | null): void {
@@ -414,6 +586,9 @@ export class CandleChart {
       return useLog ? Math.exp(v) : v;
     };
 
+    this.priceAt = (y) => back(clamp(y, PAD_TOP - 12, f.plotBottom + 12));
+    this.heightOf = yOf;
+
     const newest = data.candles.findLast((c) => c.close !== null) ?? null;
     const nowY = newest ? yOf(newest.close!) : null;
     const nowShown = nowY !== null && nowY >= PAD_TOP - 6 && nowY <= f.plotBottom + 6;
@@ -472,7 +647,7 @@ export class CandleChart {
         ? `${data.title}, from ${fmtNum(first.open)} to ${fmtNum(end.close)} ${data.unitLabel}, between ${fmtNum(lo)} and ${fmtNum(hi)}. Use the arrow keys to read single candles.`
         : `${data.title}, only unusual prices in this time`,
     );
-    return `${grid}<g clip-path="url(#plot-clip)">${marks}</g>${extremes}${nowTag}${this.crosshair(data, f, (y) => fmtNum(back(y)))}`;
+    return `${grid}<g clip-path="url(#plot-clip)">${marks}</g>${extremes}${nowTag}${this.drawMeasure(f, yOf)}${this.crosshair(data, f, (y) => fmtNum(back(y)))}`;
   }
 
   private tag(f: Frame, y: number, text: string, cls: string): string {

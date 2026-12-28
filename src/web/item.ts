@@ -1,10 +1,11 @@
 import "./styles.css";
+import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/best-time.ts";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
-import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
+import { favourites, starHtml, watchStars } from "./favourites.ts";
 import { fetchLatest } from "./firestore-client.ts";
 import {
   ORB_FULL_NAMES,
@@ -14,6 +15,7 @@ import {
   esc,
   fmtCompact,
   fmtNum,
+  formatLocalTime,
   getQueryLeague,
   iconHtml,
   initLook,
@@ -21,8 +23,9 @@ import {
   renderHeader,
   unitOfItem,
 } from "./format.ts";
-import { focusOnSlash, mountItemSearch } from "./item-search.ts";
+import { mountSearch, typeToSearch } from "./item-search.ts";
 import { keepFresh } from "./live.ts";
+import { rememberItem } from "./recent.ts";
 import { SeriesStore, monthsBack } from "./series.ts";
 import { LEAGUE_CONFIG, type CompactItemLatest, type LatestDocPayload, type LeagueKey, type UnitKey } from "./types.ts";
 
@@ -51,6 +54,8 @@ let extraMonths = 0;
 let drawRun = 0;
 let loadingOlder = false;
 let chart: CandleChart | null = null;
+/** Hourly prices the best time to trade is worked out from. */
+let habits: HourPoint[] | null = null;
 
 function readUrl(): void {
   const params = new URLSearchParams(location.search);
@@ -160,8 +165,10 @@ function renderPair(): void {
     </div>
     ${sideHtml("right")}
     <p class="aside" id="aside"></p>
-    <div class="facts" id="facts"></div>`;
+    <div class="facts" id="facts"></div>
+    <p class="best-time" id="best-time"></p>`;
   writeResult();
+  renderBestTime();
 
   const input = $("amount") as HTMLInputElement;
   const fit = (): void => {
@@ -228,6 +235,7 @@ function renderTools(): void {
       <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg>Swap</button>
     </div>
     <div class="tabs right" role="group" aria-label="Chart">
+      <button type="button" class="ruler" data-tool="measure" aria-pressed="${chart?.armed ?? false}" aria-label="Measure a move" title="Measure a move between two points. Or hold Shift and click."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15.5 12.5-12.5 5.5 5.5L8.5 21ZM7 11.5l2 2M10 8.5l2.7 2.7M13 5.5l2 2"/></svg></button>
       <button type="button" data-tool="log" aria-pressed="${showLog}" title="Equal steps for equal percentages. Useful when a price has multiplied.">Log</button>
       <i aria-hidden="true"></i>
       ${INTERVALS.map((i) => `<button type="button" data-tool="i-${i.key}" aria-pressed="${i.key === interval}" title="${i.title}">${i.label}</button>`).join("")}
@@ -236,6 +244,10 @@ function renderTools(): void {
 }
 
 function onTool(name: string): void {
+  if (name === "measure") {
+    chart?.arm(!chart.armed);
+    return;
+  }
   if (name === "log") showLog = !showLog;
   else if (name === "swap") {
     const rate = item ? currentRate(item, activeUnit(item)) : null;
@@ -250,6 +262,7 @@ function onTool(name: string): void {
     extraMonths = 0;
   }
   syncUrl();
+  if (name === "swap" || name.startsWith("u-")) habits = null;
   if (name === "swap" || name.startsWith("u-")) renderPair();
   renderTools();
   void drawChart();
@@ -285,7 +298,7 @@ async function drawChart(): Promise<void> {
   $("chart-error").hidden = true;
 
   const candles = buildCandles(points, interval);
-  chart ??= new CandleChart(box, () => void loadOlder());
+  chart ??= new CandleChart(box, { needOlder: () => void loadOlder(), armed: renderTools });
   chart.update({
     key: [league, it.id, u, flip, interval].join(),
     candles,
@@ -295,6 +308,35 @@ async function drawChart(): Promise<void> {
     log: showLog,
   });
   renderFacts(points);
+  void learnHabits(it, u, run);
+}
+
+/** Needs more history than the chart, so it follows once that is there. */
+async function learnHabits(it: CompactItemLatest, u: UnitKey, run: number): Promise<void> {
+  try {
+    const first = LEAGUE_CONFIG[league].firstMonth;
+    const points = await store!.points(it, u, flip, monthsBack(latest!.hourId, BEST_TIME_HOURS, first));
+    if (run !== drawRun) return;
+    habits = points;
+    renderBestTime();
+  } catch {
+    // The line is an extra. The chart and the price stand without it.
+  }
+}
+
+function renderBestTime(): void {
+  const box = document.getElementById("best-time");
+  if (!box) return;
+  const now = Date.now() / 1000;
+  const best = habits ? bestTime(habits, now) : null;
+  const part = (from: number): string => {
+    const until = formatLocalTime(from + WINDOW_HOURS * 3600);
+    return isInWindow(from, now) ? `<b class="now">now, until ${until}</b>` : `<b>${formatLocalTime(from)} to ${until}</b>`;
+  };
+  const html = best
+    ? `<span title="Learned from the last weeks, newer days count more. On ${best.held} of the last ${best.days} days it did cost more in the dear hours.">Usually cheapest ${part(best.lowSec)}, dearest ${part(best.highSec)}, about ${Math.round(best.gapPct)}% apart</span>`
+    : "";
+  if (box.innerHTML !== html) box.innerHTML = html;
 }
 
 async function loadOlder(): Promise<void> {
@@ -356,10 +398,12 @@ function useLatest(data: LatestDocPayload): void {
   latest = data;
   store = new SeriesStore(league, data.hourId);
   header();
+  search.refresh();
   showItem();
 }
 
 function showItem(): void {
+  habits = null;
   item = findItem(wanted) ?? null;
   if (!item) {
     document.title = "DivView";
@@ -369,6 +413,7 @@ function showItem(): void {
     return;
   }
   wanted = item.s;
+  rememberItem(item.s);
   document.title = `${item.n} · DivView`;
   syncUrl();
   renderAll();
@@ -414,14 +459,15 @@ initLook();
 renderFooter();
 header();
 
-focusOnSlash(
-  mountItemSearch($("header-search"), {
-    label: "Find an item",
-    placeholder: "Search",
-    items: () => latest?.items ?? [],
-    onPick: (it) => go(it.s),
-  }),
-);
+const search = mountSearch($("header-search"), {
+  data: () => latest,
+  league: () => league,
+  current: () => item?.s ?? null,
+  onPick: (it, inOrb) => go(it.s, { unit: inOrb, flip: false }),
+});
+// While the list under an orb is open, typing belongs to that one.
+typeToSearch(() => (browse.side ? browse : search));
+watchStars();
 
 addEventListener("popstate", () => {
   const before = league;
@@ -441,21 +487,16 @@ document.addEventListener("click", (e) => {
   if (tool) return onTool(tool);
   const side = el.closest<HTMLElement>("[data-side]")?.dataset["side"];
   if (side) return browse.toggle(side as Side);
-  const star = el.closest<HTMLElement>("[data-fav]");
-  if (star) {
-    const slug = star.dataset["fav"]!;
-    const on = String(toggleFavourite(slug));
-    // The same item can have a star next to its icon and one in the open list.
-    for (const s of document.querySelectorAll(`[data-fav="${slug}"]`)) s.setAttribute("aria-pressed", on);
-    return;
-  }
   if (el.id === "retry") void init();
   if (el.id === "chart-retry") void drawChart();
 });
 
 keepFresh({
   current: () => (latest ? { league, data: latest } : null),
-  onTick: header,
+  onTick: () => {
+    header();
+    renderBestTime();
+  },
   onNew: (data) => {
     const typing = document.activeElement?.id === "amount";
     if (typing) return;

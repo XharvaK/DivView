@@ -1,10 +1,10 @@
 import type { Side } from "../shared/pair.ts";
 import { orbOf } from "../shared/pair.ts";
-import { priceIn } from "../shared/units.ts";
+import { searchItems, type Hit } from "../shared/search.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
-import { favourites, starHtml } from "./favourites.ts";
-import { esc, iconHtml, itemHref, pricedHtml, unitOfItem } from "./format.ts";
-import { SEARCH_ICON, searchItems } from "./item-search.ts";
+import { favourites } from "./favourites.ts";
+import { itemRow } from "./item-row.ts";
+import { SEARCH_ICON } from "./item-search.ts";
 import { CATEGORY_LABELS, type CategoryName, type CompactItemLatest, type LatestDocPayload, type LeagueKey } from "./types.ts";
 
 /** Last one first in the list. Everything that is not an orb gets -1 and follows. */
@@ -16,6 +16,8 @@ export interface Browse {
   /** The side whose list is open. */
   readonly side: Side | null;
   toggle(side: Side): void;
+  /** Puts the cursor into its search box. */
+  open(): void;
   close(): void;
 }
 
@@ -39,7 +41,7 @@ export function mountBrowse(
   host.setAttribute("role", "dialog");
   host.innerHTML = `<label class="find">${SEARCH_ICON}<input type="search" placeholder="Search" aria-label="Search all items" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="browse-list" autocomplete="off" spellcheck="false"></label>
     <div class="browse-cats" role="group" aria-label="Category"></div>
-    <div class="browse-list" id="browse-list" role="listbox" aria-label="Items"></div>`;
+    <div class="rows browse-list" id="browse-list" role="listbox" aria-label="Items"></div>`;
   const input = host.querySelector("input")!;
   const cats = host.querySelector<HTMLElement>(".browse-cats")!;
   const list = host.querySelector<HTMLElement>(".browse-list")!;
@@ -66,19 +68,25 @@ export function mountBrowse(
     const byUse = (a: CompactItemLatest, b: CompactItemLatest): number =>
       rank(b) - rank(a) || b.vDiv - a.vDiv || a.n.localeCompare(b.n);
     const pinned = q || tab !== "all" ? [] : data.items.filter((it) => favs.has(it.s)).sort(byUse);
-    const rest = q
-      ? searchItems(data.items, q)
-      : data.items
-          .filter((it) => (tab === "all" ? !favs.has(it.s) : tab === "favourites" ? favs.has(it.s) : categoryOf(it) === tab))
-          .sort(byUse);
-    shown = [...pinned, ...rest];
+    const rest = data.items
+      .filter((it) => (tab === "all" ? !favs.has(it.s) : tab === "favourites" ? favs.has(it.s) : categoryOf(it) === tab))
+      .sort(byUse);
+    // One side is chosen here, so a wanted orb for the other side ("mirror ex") does not matter.
+    const hits: Array<Hit<CompactItemLatest>> = q
+      ? searchItems(data.items, q, (it) => favs.has(it.s)).map((h) => ({ ...h, unit: null }))
+      : [...pinned, ...rest].map((item) => ({ item, unit: null, marks: [] }));
+    shown = [...new Set(hits.map((h) => h.item))];
     const here = opts.current(side);
-    const rows = shown.map((it, i) => {
-      const u = unitOfItem(it);
-      // One Exalted is always one Exalted.
-      const price = orbOf(it.id) === "ex" ? "" : pricedHtml(priceIn(it, u, data.anchors), u);
-      return `<div class="row" id="browse-${i}" role="option" data-i="${i}" aria-selected="false"${it.id === here ? ` aria-current="true"` : ""}>${starHtml(it.s, esc(it.n), favs.has(it.s), true)}<a tabindex="-1" href="${itemHref(it.s, opts.league())}">${iconHtml(it.id, "", true)}<span>${esc(it.n)}</span>${price}</a></div>`;
-    });
+    const rows = shown.map((it, i) =>
+      itemRow(hits.find((h) => h.item === it)!, {
+        id: "browse",
+        i,
+        league: opts.league(),
+        anchors: data.anchors,
+        favs,
+        current: it.id === here,
+      }),
+    );
     if (pinned.length > 0) {
       rows.splice(pinned.length, 0, `<h3>${CATEGORY_LABELS.all}</h3>`);
       rows.unshift(`<h3>Favourites</h3>`);
@@ -200,6 +208,7 @@ export function mountBrowse(
       return side;
     },
     toggle: (which) => (side === which ? close() : open(which)),
+    open: () => input.focus({ preventScroll: true }),
     close,
   };
 }

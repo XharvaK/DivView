@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/shared/pricing.test.ts src/shared/slugs.test.ts src/shared/candles.test.ts src/shared/units.test.ts src/shared/pair.test.ts",
+    "test": "node --test src/shared/pricing.test.ts src/shared/slugs.test.ts src/shared/candles.test.ts src/shared/units.test.ts src/shared/pair.test.ts src/shared/search.test.ts src/shared/best-time.test.ts",
     "test:phase3": "node --test src/collector/phase3.test.ts",
     "items:refresh": "node src/collector/items.ts",
     "icons:download": "node src/collector/download-icons.ts",

@@ -1,7 +1,7 @@
 import "./styles.css";
 import { changeIn, priceIn } from "../shared/units.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
-import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
+import { favourites, starHtml, watchStars } from "./favourites.ts";
 import { fetchLatest } from "./firestore-client.ts";
 import {
   ORB_CODES,
@@ -21,7 +21,7 @@ import {
   renderHeader,
   unitOfItem,
 } from "./format.ts";
-import { focusOnSlash } from "./item-search.ts";
+import { mountSearch, typeToSearch } from "./item-search.ts";
 import { keepFresh } from "./live.ts";
 import {
   CATEGORY_LABELS,
@@ -52,7 +52,6 @@ const testRate = testRateRaw && Number.isFinite(Number(testRateRaw)) ? Number(te
 
 let league: LeagueKey = getQueryLeague();
 let activeCat: FilterCat = VISIBLE_CATEGORIES.find((c) => c === params.get("cat")) ?? "all";
-let query = params.get("q") ?? "";
 let sort: { key: SortKey; dir: 1 | -1 } = parseSort(params.get("sort"));
 let showAll = false;
 let data: LatestDocPayload | null = null;
@@ -68,7 +67,6 @@ function syncUrl(): void {
   const q = new URLSearchParams();
   if (league !== "sc") q.set("league", league);
   if (activeCat !== "all") q.set("cat", activeCat);
-  if (query.trim()) q.set("q", query.trim());
   if (sort.key !== "traded" || sort.dir !== -1) q.set("sort", `${sort.dir === -1 ? "-" : ""}${sort.key}`);
   if (forceLate) q.set("late", "1");
   if (testRate !== null) q.set("testrate", String(testRate));
@@ -209,26 +207,25 @@ function compare(a: CompactItemLatest, b: CompactItemLatest): number {
 
 function renderTable(): void {
   const d = data!;
-  const q = query.trim().toLowerCase();
   const favs = favourites();
   const rows = d.items
-    // The three orbs have their own cards above, so the table shows them only when searched or starred.
-    .filter((it) => q !== "" || !ANCHOR_ID_SET.has(it.id) || favs.has(it.s))
-    .filter((it) => (q ? it.n.toLowerCase().includes(q) : activeCat === "all" || categoryOf(it) === activeCat))
+    // The three orbs have their own cards above, so the table shows them only when starred.
+    .filter((it) => !ANCHOR_ID_SET.has(it.id) || favs.has(it.s))
+    .filter((it) => activeCat === "all" || categoryOf(it) === activeCat)
     .sort(compare);
   const pinned = rows.filter((it) => favs.has(it.s));
   const rest = rows.filter((it) => !favs.has(it.s));
   const visible = showAll ? rest : rest.slice(0, ROW_LIMIT);
 
-  $("table-caption").textContent = q ? "Search results" : CATEGORY_LABELS[activeCat];
+  $("table-caption").textContent = CATEGORY_LABELS[activeCat];
   renderHead();
   let html = "";
   if (pinned.length > 0) {
     html += `<tr class="group"><th colspan="4" scope="rowgroup">Favourites</th></tr>${pinned.map((it) => rowHtml(it, true)).join("")}`;
-    if (visible.length > 0) html += `<tr class="group"><th colspan="4" scope="rowgroup">${q ? "Other matches" : CATEGORY_LABELS[activeCat]}</th></tr>`;
+    if (visible.length > 0) html += `<tr class="group"><th colspan="4" scope="rowgroup">${CATEGORY_LABELS[activeCat]}</th></tr>`;
   }
   html += visible.map((it) => rowHtml(it, false)).join("");
-  if (rows.length === 0) html = `<tr class="group"><td colspan="4" class="empty">Nothing with that name.</td></tr>`;
+  if (rows.length === 0) html = `<tr class="group"><td colspan="4" class="empty">Nothing here yet.</td></tr>`;
   $("table-body").innerHTML = html;
 
   const hidden = rest.length - visible.length;
@@ -255,6 +252,7 @@ function header(): void {
 function showData(d: LatestDocPayload): void {
   data = d;
   header();
+  search.refresh();
   renderRates(d);
   renderMovers(d);
   renderCategories(d);
@@ -285,24 +283,17 @@ async function load(bypassCache = false): Promise<void> {
 initLook();
 renderFooter();
 
-const searchInput = $("search-input") as HTMLInputElement;
-searchInput.value = query;
-searchInput.addEventListener("input", () => {
-  query = searchInput.value;
-  showAll = false;
-  syncUrl();
-  if (data) renderTable();
-});
-focusOnSlash(searchInput);
+header();
+const search = mountSearch($("header-search"), { data: () => data, league: () => league });
+typeToSearch(() => search);
+watchStars(() => data && renderTable());
 
 document.addEventListener("click", (e) => {
   const el = e.target as HTMLElement;
   const cat = el.closest<HTMLElement>("[data-cat]")?.dataset["cat"];
   const key = el.closest<HTMLElement>("[data-sort]")?.dataset["sort"];
-  const fav = el.closest<HTMLElement>("[data-fav]")?.dataset["fav"];
   if (cat) {
     activeCat = cat as FilterCat;
-    query = searchInput.value = "";
     showAll = false;
     syncUrl();
     renderCategories(data!);
@@ -314,9 +305,6 @@ document.addEventListener("click", (e) => {
     syncUrl();
     renderTable();
     $("table-head").querySelector<HTMLElement>(`[data-sort="${key}"]`)?.focus();
-  } else if (fav) {
-    toggleFavourite(fav);
-    renderTable();
   } else if (el.id === "show-all") {
     showAll = true;
     renderTable();

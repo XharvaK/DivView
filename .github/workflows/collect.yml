@@ -2,9 +2,11 @@ name: Collect Hourly PoE2 Prices
 
 on:
   schedule:
-    # Run at :12 and :42 to avoid minute-0 congestion on GitHub Actions.
-    # The second run exits immediately when no new finished hour exists.
-    - cron: '12,42 * * * *'
+    # Four tries an hour, away from minute 0, because GitHub delays or drops scheduled runs when it is
+    # busy. A run that finds no new finished hour ends at once, and one run catches up missed hours.
+    # If GitHub ever stops starting these while runs by hand still work, change this line on the
+    # default branch: that restarts the schedule.
+    - cron: '12,27,42,57 * * * *'
   workflow_dispatch:
 
 # Never let two collector runs write to Firestore at the same time.
