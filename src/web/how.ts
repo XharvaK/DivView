@@ -28,6 +28,5 @@ fetchLatest(league)
     renderHeader({ league, latestHourId: d.hourId });
   })
   .catch(() => {
-    const line = document.querySelector(".league-line span");
-    if (line) line.textContent = "";
+    // The text on this page does not need prices, only the search stays empty.
   });

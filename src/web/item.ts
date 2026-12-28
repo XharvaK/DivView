@@ -1,7 +1,7 @@
 import "./styles.css";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
-import { CandleChart, type CompareLine } from "./chart.ts";
+import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
 import { fetchLatest } from "./firestore-client.ts";
 import {
@@ -33,7 +33,6 @@ const INTERVALS: ReadonlyArray<{ key: Interval; label: string; title: string; ho
   { key: "1d", label: "D", title: "One candle per day", hours: Infinity },
   { key: "1w", label: "W", title: "One candle per week", hours: Infinity },
 ];
-const COMPARE_COLORS = ["var(--gold)", "var(--cmp2)", "var(--cmp3)"] as const;
 const UNITS: readonly UnitKey[] = ["ex", "div", "chaos"];
 
 const params = new URLSearchParams(location.search);
@@ -43,7 +42,6 @@ let unit: UnitKey | null = UNITS.find((u) => u === params.get("unit")) ?? null;
 let flip = params.get("flip") === "1";
 let interval: Interval = parseInterval();
 let showLog = params.get("log") === "1";
-let compareSlugs = (params.get("cmp") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 2);
 let amount: number | null = null;
 
 let latest: LatestDocPayload | null = null;
@@ -88,7 +86,6 @@ function syncUrl(): void {
   if (flip) q.set("flip", "1");
   if (interval !== "1h") q.set("i", interval);
   if (showLog) q.set("log", "1");
-  if (compareSlugs.length > 0) q.set("cmp", compareSlugs.join(","));
   history.replaceState(null, "", `/item.html?${q.toString()}`);
 }
 
@@ -142,7 +139,8 @@ function renderPair(): void {
       ${c === null ? "" : `<p class="move">${changeHtml(flip ? invertChange(c) : c)} <span>in 24 h</span></p>`}
     </div>
     ${sideHtml(flip ? "item" : "orb", it, u)}
-    <p class="aside" id="aside"></p>`;
+    <p class="aside" id="aside"></p>
+    <div class="facts" id="facts"></div>`;
   writeResult();
 
   const input = $("amount") as HTMLInputElement;
@@ -204,15 +202,13 @@ function writeResult(): void {
 function renderTools(): void {
   const it = item!;
   const u = activeUnit(it);
-  const comparing = compareSlugs.length > 0;
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.["tool"];
   $("tools").innerHTML = `<div class="tabs" role="group" aria-label="Priced in">
       ${unitsFor(it).map((k) => `<button type="button" data-tool="u-${k}" aria-pressed="${k === u}">${ORB_NAMES[k]}</button>`).join("")}
       <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg>Swap</button>
     </div>
     <div class="tabs right" role="group" aria-label="Chart">
-      <button type="button" data-tool="compare" aria-expanded="${!$("compare").hidden}" aria-controls="compare">Compare</button>
-      <button type="button" data-tool="log" aria-pressed="${showLog && !comparing}"${comparing ? " disabled" : ""} title="Equal steps for equal percentages. Useful when a price has multiplied.">Log</button>
+      <button type="button" data-tool="log" aria-pressed="${showLog}" title="Equal steps for equal percentages. Useful when a price has multiplied.">Log</button>
       <i aria-hidden="true"></i>
       ${INTERVALS.map((i) => `<button type="button" data-tool="i-${i.key}" aria-pressed="${i.key === interval}" title="${i.title}">${i.label}</button>`).join("")}
     </div>`;
@@ -220,13 +216,6 @@ function renderTools(): void {
 }
 
 function onTool(name: string): void {
-  if (name === "compare") {
-    const box = $("compare");
-    box.hidden = !box.hidden;
-    renderTools();
-    if (!box.hidden) box.querySelector("input")?.focus();
-    return;
-  }
   if (name === "log") showLog = !showLog;
   else if (name === "swap") {
     const rate = item ? currentRate(item, activeUnit(item)) : null;
@@ -244,18 +233,6 @@ function onTool(name: string): void {
   if (name === "swap" || name.startsWith("u-")) renderPair();
   renderTools();
   void drawChart();
-}
-
-function renderCompareChips(): void {
-  const chips = $("compare-chips");
-  chips.innerHTML = compareSlugs
-    .map((slug, i) => {
-      const name = esc(findItem(slug)?.n ?? slug);
-      return `<span class="chip"><i style="background:${COMPARE_COLORS[i + 1]}"></i>${name}<button type="button" data-remove="${esc(slug)}" aria-label="Remove ${name}">×</button></span>`;
-    })
-    .join("");
-  $("compare-search").hidden = compareSlugs.length >= 2;
-  if (compareSlugs.length > 0) $("compare").hidden = false;
 }
 
 // ------------------------------------------------------------------ chart
@@ -276,43 +253,26 @@ async function drawChart(): Promise<void> {
   const box = $("chart");
   box.setAttribute("aria-busy", "true");
   let points: HourPoint[];
-  let others: Array<{ name: string; points: HourPoint[] }>;
   try {
-    [points, others] = await Promise.all([
-      store!.points(it, u, flip, months),
-      Promise.all(
-        compareSlugs
-          .map((s) => findItem(s))
-          .filter((x): x is CompactItemLatest => x !== undefined)
-          .map(async (x) => ({ name: x.n, points: await store!.points(x, u, false, months) })),
-      ),
-    ]);
+    points = await store!.points(it, u, flip, months);
   } catch {
-    if (run === drawRun) $("facts").innerHTML = `<p>The chart could not be loaded. <button type="button" id="chart-retry">Try again</button></p>`;
+    if (run === drawRun) $("chart-error").hidden = false;
     return;
   } finally {
     if (run === drawRun) box.removeAttribute("aria-busy");
   }
   if (run !== drawRun) return;
+  $("chart-error").hidden = true;
 
   const candles = buildCandles(points, interval);
-  const compare: CompareLine[] =
-    others.length === 0
-      ? []
-      : [{ name: it.n, points }, ...others].map((s, i) => {
-          const byStart = new Map(buildCandles(s.points, interval).map((c) => [c.endSec, c.close]));
-          return { name: s.name, color: COMPARE_COLORS[i]!, values: candles.map((c) => byStart.get(c.endSec) ?? null) };
-        });
-
   chart ??= new CandleChart(box, () => void loadOlder());
   chart.update({
-    key: [league, it.id, u, flip, interval, compare.length > 0].join(),
+    key: [league, it.id, u, flip, interval].join(),
     candles,
     interval,
     unitLabel: flip ? it.n : ORB_NAMES[u],
     title: flip ? ORB_FULL_NAMES[u] : it.n,
     log: showLog,
-    compare,
   });
   renderFacts(points);
 }
@@ -368,7 +328,6 @@ function renderAll(): void {
   $("stage").classList.remove("is-state");
   renderPair();
   renderTools();
-  renderCompareChips();
   void drawChart();
 }
 
@@ -385,7 +344,6 @@ function useLatest(data: LatestDocPayload): void {
     );
     return;
   }
-  compareSlugs = compareSlugs.filter((s) => s !== item!.s && findItem(s) !== undefined);
   document.title = `${item.n} · DivView`;
   syncUrl();
   renderAll();
@@ -415,18 +373,6 @@ focusOnSlash(
     },
   }),
 );
-mountItemSearch($("compare-search"), {
-  label: "Add an item to compare",
-  items: () => (latest?.items ?? []).filter((it) => it.s !== item?.s && !compareSlugs.includes(it.s)),
-  onPick: (it) => {
-    compareSlugs = [...compareSlugs, it.s].slice(0, 2);
-    syncUrl();
-    renderCompareChips();
-    renderTools();
-    void drawChart();
-  },
-});
-
 document.addEventListener("click", (e) => {
   const el = e.target as HTMLElement;
   const tool = el.closest<HTMLElement>("[data-tool]")?.dataset["tool"];
@@ -434,15 +380,6 @@ document.addEventListener("click", (e) => {
   const star = el.closest<HTMLElement>("[data-fav]");
   if (star) {
     star.setAttribute("aria-pressed", String(toggleFavourite(star.dataset["fav"]!)));
-    return;
-  }
-  const gone = el.closest<HTMLElement>("[data-remove]")?.dataset["remove"];
-  if (gone) {
-    compareSlugs = compareSlugs.filter((s) => s !== gone);
-    syncUrl();
-    renderCompareChips();
-    renderTools();
-    void drawChart();
     return;
   }
   if (el.id === "retry") void init();

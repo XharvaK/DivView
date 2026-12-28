@@ -1,13 +1,6 @@
 import { niceTicks, type Candle, type Interval } from "../shared/candles.ts";
 import { esc, fmtCompact, fmtNum, formatLocalTime } from "./format.ts";
 
-export interface CompareLine {
-  name: string;
-  color: string;
-  /** One value per candle slot of the main series. */
-  values: Array<number | null>;
-}
-
 export interface ChartData {
   /** Changes when the visitor looks at something else. The zoom is kept while it stays the same. */
   key: string;
@@ -16,8 +9,6 @@ export interface ChartData {
   unitLabel: string;
   title: string;
   log: boolean;
-  /** Empty for candles. Otherwise the main item plus the compared ones, drawn as % lines. */
-  compare: CompareLine[];
 }
 
 const AXIS_BOTTOM = 30;
@@ -104,7 +95,7 @@ export class CandleChart {
   update(data: ChartData): void {
     const same = this.data?.key === data.key;
     this.data = data;
-    const prices = data.compare.length > 0 ? [] : data.candles.flatMap((c) => (c.close === null ? [] : [c.high!, c.low!, c.close]));
+    const prices = data.candles.flatMap((c) => (c.close === null ? [] : [c.high!, c.low!, c.close]));
     this.labelChars = prices.reduce((max, v) => Math.max(max, fmtNum(v).length), 0);
     if (same) {
       this.setView(this.offset, this.count);
@@ -316,15 +307,14 @@ export class CandleChart {
     const xOf = (i: number): number => (i - start + 0.5) * cell;
     const first = Math.max(0, Math.floor(start));
     const last = Math.min(n - 1, Math.ceil(start + this.count) - 1);
-    const isCompare = data.compare.length > 0;
-    const hasVol = !isCompare && data.candles.some((c) => c.volDiv > 0);
+    const hasVol = data.candles.some((c) => c.volDiv > 0);
     const volH = hasVol ? Math.round(H * 0.11) : 0;
     const bottom = H - AXIS_BOTTOM;
     const plotBottom = bottom - volH - (hasVol ? 30 : 12);
     const frame = { W, H, w, cell, xOf, first, last, volH, bottom, plotBottom };
 
     this.svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    const body = isCompare ? this.drawCompare(data, frame) : this.drawCandles(data, frame);
+    const body = this.drawCandles(data, frame);
     if (body === null) {
       this.message("No trades in this time.");
       return;
@@ -492,43 +482,6 @@ export class CandleChart {
     return `${grid}<g clip-path="url(#plot-clip)">${marks}</g>${extremes}${nowTag}${this.crosshair(data, f, (y) => fmtNum(back(y)))}`;
   }
 
-  private drawCompare(data: ChartData, f: Frame): string | null {
-    // Every line starts at 0% on its first visible price.
-    const lines = data.compare.map((s) => {
-      const vals = s.values.slice(f.first, f.last + 1);
-      const base = vals.find((v): v is number => v !== null && v > 0);
-      return { ...s, pct: vals.map((v) => (v === null || base === undefined ? null : (v / base - 1) * 100)) };
-    });
-    const all = lines.flatMap((s) => s.pct.filter((v): v is number => v !== null));
-    if (all.length === 0) return null;
-    const lo = Math.min(0, ...all);
-    const hi = Math.max(0, ...all);
-    const room = (hi - lo || 10) * 0.08;
-    const a = lo - room;
-    const b = hi + room;
-    const yOf = (v: number): number => PAD_TOP + ((b - v) / (b - a)) * (f.plotBottom - PAD_TOP);
-    const grid = this.priceAxis(a, b, f, yOf, (v, d) => (v === 0 ? "0%" : `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`), null);
-
-    let marks = `<line class="zero" x1="0" x2="${px(f.w)}" y1="${px(yOf(0))}" y2="${px(yOf(0))}"/>`;
-    for (const s of lines) {
-      let d = "";
-      let open = false;
-      s.pct.forEach((v, k) => {
-        if (v === null) {
-          open = false;
-          return;
-        }
-        const x = px(f.xOf(f.first + k));
-        // A zero-length segment with round caps keeps a lonely hour visible as a dot.
-        d += open ? `L${x} ${px(yOf(v))}` : `M${x} ${px(yOf(v))}h0`;
-        open = true;
-      });
-      marks += `<path class="cmp-line" d="${d}" stroke="${s.color}"/>`;
-    }
-    this.svg.setAttribute("aria-label", `Change of ${data.compare.map((s) => s.name).join(", ")} in percent`);
-    return `${grid}<g clip-path="url(#plot-clip)">${marks}</g>${this.crosshair(data, f, (y) => fmtPct(b - ((y - PAD_TOP) / (f.plotBottom - PAD_TOP)) * (b - a)))}`;
-  }
-
   private tag(f: Frame, y: number, text: string, cls: string): string {
     const x = f.w + 4;
     const tw = f.W - x;
@@ -554,21 +507,6 @@ export class CandleChart {
     const index = this.hover ? this.hover.index : data.candles.findLastIndex((c) => c.close !== null);
     const c = data.candles[clamp(index, 0, n - 1)]!;
     const when = `<b>${esc(spanLabel(c, data.interval))}</b>`;
-
-    if (data.compare.length > 0) {
-      const from = Math.max(0, Math.floor(this.startSlot()));
-      this.readout.innerHTML =
-        when +
-        data.compare
-          .map((s) => {
-            const base = s.values.slice(from).find((v): v is number => v !== null && v > 0);
-            const v = s.values[index] ?? null;
-            const pct = v === null || base === undefined ? "no trade" : fmtPct((v / base - 1) * 100);
-            return `<span><i style="background:${s.color}"></i>${esc(s.name)} <em>${pct}</em></span>`;
-          })
-          .join("");
-      return;
-    }
 
     if (c.close === null) {
       this.readout.innerHTML =

@@ -1,6 +1,6 @@
 import iconMapJson from "../../data/icon-map.json";
 import { ANCHOR_IDS } from "../shared/types.ts";
-import { isLate, nextDueSec } from "../shared/freshness.ts";
+import { isLate } from "../shared/freshness.ts";
 import { LEAGUE_CONFIG, type CompactItemLatest, type LeagueKey, type UnitKey } from "./types.ts";
 
 const ICON_MAP = iconMapJson as Readonly<Record<string, string>>;
@@ -116,27 +116,15 @@ export function formatLocalTime(unixSec: number): string {
   return new Date(unixSec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
-/** "prices from 20:00 to 21:00", with the day in front when that is not today. */
-export function describeFreshness(
-  hourId: number,
-  forceLate = false,
-): { text: string; hint: string; late: boolean } {
-  const nowSec = Date.now() / 1000;
+/** Empty while prices come in as planned, otherwise since when they have not. */
+function lateNote(hourId: number, forceLate = false): string {
   const from = forceLate ? hourId - 4 * 3600 : hourId;
-  const late = forceLate || isLate(from, nowSec);
-  const start = new Date(from * 1000);
+  const nowSec = Date.now() / 1000;
+  if (!forceLate && !isLate(from, nowSec)) return "";
+  const end = new Date((from + 3600) * 1000);
   const old = nowSec - from > 20 * 3600;
-  const day = old ? `${start.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ` : "";
-  const due = nextDueSec(hourId);
-  return {
-    text: `prices from ${day}${formatLocalTime(from)} to ${formatLocalTime(from + 3600)}`,
-    hint: late
-      ? "New prices are running late."
-      : due > nowSec
-        ? `Next prices around ${formatLocalTime(due)}.`
-        : "The next prices are due any minute.",
-    late,
-  };
+  const day = old ? `${end.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ` : "";
+  return `no new prices since ${day}${formatLocalTime(from + 3600)}`;
 }
 
 function syncThemeColor(look: "dark" | "light"): void {
@@ -186,12 +174,14 @@ export function renderHeader(opts: HeaderOptions): void {
   if (!header.firstElementChild) {
     header.innerHTML = `<a class="logo" aria-label="DivView, start page">Div${LOGO_SVG}iew</a>
       <div class="jump" id="header-search"></div>
-      <p class="league-line"><b></b><span></span></p>
-      <div class="tabs" role="group" aria-label="League">
-        <button type="button" data-league="sc">Softcore</button>
-        <button type="button" data-league="hc">Hardcore</button>
-      </div>
-      <button type="button" class="round" id="look-btn" aria-label="Switch between light and dark">${MOON_SVG}${SUN_SVG}</button>`;
+      <div class="head-right">
+        <p class="league-line"><b></b><span></span></p>
+        <div class="tabs" role="group" aria-label="League">
+          <button type="button" data-league="sc">Softcore</button>
+          <button type="button" data-league="hc">Hardcore</button>
+        </div>
+        <button type="button" class="round" id="look-btn" aria-label="Switch between light and dark">${MOON_SVG}${SUN_SVG}</button>
+      </div>`;
     document.getElementById("look-btn")?.addEventListener("click", () => {
       const next = document.documentElement.dataset["look"] === "light" ? "dark" : "light";
       document.documentElement.dataset["look"] = next;
@@ -216,11 +206,8 @@ export function renderHeader(opts: HeaderOptions): void {
   }
 
   const line = header.querySelector<HTMLElement>(".league-line")!;
-  const fresh = opts.latestHourId !== null ? describeFreshness(opts.latestHourId, opts.forceLate) : null;
-  document.body.classList.toggle("late", fresh?.late ?? false);
-  line.title = fresh?.hint ?? "";
   line.querySelector("b")!.textContent = LEAGUE_CONFIG[opts.league].name;
-  line.querySelector("span")!.textContent = fresh ? fresh.text + (fresh.late ? ", running late" : "") : "loading prices…";
+  line.querySelector("span")!.textContent = opts.latestHourId === null ? "" : lateNote(opts.latestHourId, opts.forceLate);
 }
 
 export function renderFooter(): void {
