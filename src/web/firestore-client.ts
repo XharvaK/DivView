@@ -1,7 +1,7 @@
+import { latestValidUntilSec } from "../shared/freshness.ts";
 import {
   LEAGUE_CONFIG,
   type CategoryName,
-  type DailyItemPayload,
   type HistoryMonthPayload,
   type LatestDocPayload,
   type LeagueKey,
@@ -35,46 +35,54 @@ async function gunzipJson<T>(bytes: Uint8Array): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-function nextUtcHourMs(): number {
-  const now = Date.now();
-  return (Math.floor(now / 3_600_000) + 1) * 3_600_000;
-}
+const CACHE_PREFIX = "dv2_";
 
+/** `tag` names the state of the data a copy belongs to. A copy with another tag is never used. */
 interface CacheEntry<T> {
-  expiresAtMs: number;
+  tag: string;
   data: T;
 }
 
-function readCache<T>(key: string): T | null {
+// Copies saved by the first version expired on the full hour, before new prices were published.
+try {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("dv_")) localStorage.removeItem(key);
+  }
+} catch {
+  // Storage can be blocked. The site works without it.
+}
+
+function cacheKeyFor(docPath: string): string {
+  return `${CACHE_PREFIX}${PROJECT_ID}_${EMULATOR_HOST}_${docPath}`;
+}
+
+function readCache<T>(docPath: string): CacheEntry<T> | null {
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CacheEntry<T>;
-    if (Date.now() > parsed.expiresAtMs) {
-      localStorage.removeItem(key);
-      return null;
-    }
-    return parsed.data;
+    const raw = localStorage.getItem(cacheKeyFor(docPath));
+    return raw ? (JSON.parse(raw) as CacheEntry<T>) : null;
   } catch {
     return null;
   }
 }
 
-function writeCache<T>(key: string, data: T, expiresAtMs: number): void {
+function writeCache<T>(docPath: string, tag: string, data: T): void {
+  const value = JSON.stringify({ tag, data });
   try {
-    localStorage.setItem(key, JSON.stringify({ expiresAtMs, data }));
+    localStorage.setItem(cacheKeyFor(docPath), value);
   } catch {
-    // Ignore storage quota errors cleanly.
+    // Storage is full: drop every saved price copy once and try again.
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(CACHE_PREFIX)) localStorage.removeItem(key);
+      }
+      localStorage.setItem(cacheKeyFor(docPath), value);
+    } catch {
+      // Works without a saved copy.
+    }
   }
 }
 
-async function fetchFirestorePayload<T>(docPath: string, cacheTtlMs: number | null): Promise<T | null> {
-  const cacheKey = `dv_${PROJECT_ID}_${EMULATOR_HOST}_${docPath}`;
-  if (cacheTtlMs !== null) {
-    const hit = readCache<T>(cacheKey);
-    if (hit) return hit;
-  }
-
+async function fetchPayload<T>(docPath: string): Promise<T | null> {
   const res = await fetch(docUrl(docPath));
   if (res.status === 404) return null;
   if (!res.ok) {
@@ -87,75 +95,79 @@ async function fetchFirestorePayload<T>(docPath: string, cacheTtlMs: number | nu
       payload?: { stringValue?: string };
     };
   };
-  let decoded: T | null = null;
   const b64 = json.fields?.payloadGz?.bytesValue;
   if (typeof b64 === "string" && b64.length > 0) {
-    decoded = await gunzipJson<T>(base64ToBytes(b64));
-  } else if (typeof json.fields?.payload?.stringValue === "string") {
-    decoded = JSON.parse(json.fields.payload.stringValue) as T;
+    return gunzipJson<T>(base64ToBytes(b64));
   }
-
-  if (decoded !== null && cacheTtlMs !== null) {
-    writeCache(cacheKey, decoded, cacheTtlMs);
+  if (typeof json.fields?.payload?.stringValue === "string") {
+    return JSON.parse(json.fields.payload.stringValue) as T;
   }
-  return decoded;
+  return null;
 }
 
-export async function fetchLatest(league: LeagueKey, bypassCache = false): Promise<LatestDocPayload> {
-  const slug = LEAGUE_CONFIG[league].slug;
-  const data = await fetchFirestorePayload<LatestDocPayload>(
-    `latest/${slug}`,
-    bypassCache ? null : nextUtcHourMs(),
-  );
-  if (!data) {
-    throw new Error("No price data yet.");
-  }
+async function fetchTagged<T>(docPath: string, tag: string): Promise<T | null> {
+  const hit = readCache<T>(docPath);
+  if (hit && hit.tag === tag) return hit.data;
+  const data = await fetchPayload<T>(docPath);
+  if (data !== null) writeCache(docPath, tag, data);
   return data;
 }
 
+export async function fetchLatest(league: LeagueKey, bypassCache = false): Promise<LatestDocPayload> {
+  const path = `latest/${LEAGUE_CONFIG[league].slug}`;
+  const nowSec = Date.now() / 1000;
+  if (!bypassCache) {
+    const hit = readCache<LatestDocPayload>(path);
+    if (hit && nowSec < latestValidUntilSec(hit.data.hourId, Number(hit.tag))) return hit.data;
+  }
+  const data = await fetchPayload<LatestDocPayload>(path);
+  if (!data) {
+    throw new Error("No price data yet.");
+  }
+  writeCache(path, String(Math.floor(nowSec)), data);
+  return data;
+}
+
+/** Hours of the current UTC day, for every item in one category. */
 export async function fetchTodayCategory(
   league: LeagueKey,
   category: CategoryName,
+  latestHourId: number,
 ): Promise<TodayCategoryPayload | null> {
-  const slug = LEAGUE_CONFIG[league].slug;
-  return fetchFirestorePayload<TodayCategoryPayload>(
-    `today/${slug}_${category}`,
-    nextUtcHourMs(),
+  return fetchTagged<TodayCategoryPayload>(
+    `today/${LEAGUE_CONFIG[league].slug}_${category}`,
+    String(latestHourId),
   );
 }
 
+/**
+ * One month of finished days. The running month gains a day right before the first prices of a new
+ * UTC day are published, so a saved copy belongs to the UTC day of the newest prices.
+ */
 export async function fetchHistoryMonth(
   league: LeagueKey,
   itemSlug: string,
   month: string,
+  latestHourId: number,
 ): Promise<HistoryMonthPayload | null> {
   const slug = LEAGUE_CONFIG[league].slug;
-  const currentMonth = new Date().toISOString().slice(0, 7);
-  if (month < currentMonth) {
-    // Try immutable static archive on Hosting first.
-    try {
-      const staticRes = await fetch(`/history/${slug}/${month}/${itemSlug}.json`);
-      if (staticRes.ok) {
-        return (await staticRes.json()) as HistoryMonthPayload;
-      }
-    } catch {
-      // Fall back to Firestore below.
-    }
-  }
-  const ttl = month < currentMonth ? Date.now() + 30 * 86400_000 : nextUtcHourMs();
-  return fetchFirestorePayload<HistoryMonthPayload>(
-    `history/${slug}_${itemSlug}_${month}`,
-    ttl,
-  );
-}
+  const latestDay = new Date(latestHourId * 1000).toISOString().slice(0, 10);
+  const path = `history/${slug}_${itemSlug}_${month}`;
+  const closed = month < latestDay.slice(0, 7);
+  if (!closed) return fetchTagged<HistoryMonthPayload>(path, latestDay);
 
-export async function fetchDaily(
-  league: LeagueKey,
-  itemSlug: string,
-): Promise<DailyItemPayload | null> {
-  const slug = LEAGUE_CONFIG[league].slug;
-  return fetchFirestorePayload<DailyItemPayload>(
-    `daily/${slug}_${itemSlug}`,
-    Date.now() + 6 * 3600_000,
-  );
+  const hit = readCache<HistoryMonthPayload>(path);
+  if (hit && hit.tag === "closed") return hit.data;
+  // Closed months are published as static files on the 2nd. Until then they are in Firestore.
+  try {
+    const staticRes = await fetch(`/history/${slug}/${month}/${itemSlug}.json`);
+    if (staticRes.ok) {
+      const data = (await staticRes.json()) as HistoryMonthPayload;
+      writeCache(path, "closed", data);
+      return data;
+    }
+  } catch {
+    // Fall back to Firestore below.
+  }
+  return fetchTagged<HistoryMonthPayload>(path, "closed");
 }

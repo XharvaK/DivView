@@ -1,646 +1,462 @@
 import "./styles.css";
-import { appendOrUpdateCurrentPoint, computeRangeExtremes } from "../shared/item-stats.ts";
-import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
-import { renderPriceChart, type ChartPoint, type CompareSeries } from "./chart.ts";
-import { fetchDaily, fetchHistoryMonth, fetchLatest, fetchTodayCategory } from "./firestore-client.ts";
+import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
+import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
+import { CandleChart, type CompareLine } from "./chart.ts";
+import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
+import { fetchLatest } from "./firestore-client.ts";
 import {
-  ORB_CODES,
+  ORB_FULL_NAMES,
   ORB_IDS,
   ORB_NAMES,
+  ORB_SLUGS,
   changeHtml,
   esc,
+  fmtCompact,
   fmtNum,
   getQueryLeague,
   iconHtml,
   initLook,
-  itemDocSlug,
-  pricedHtml,
+  itemHref,
   renderFooter,
   renderHeader,
   unitOfItem,
 } from "./format.ts";
-import {
-  CATEGORY_NAMES,
-  type CategoryName,
-  type CompactItemLatest,
-  type DailyTuple,
-  type HourTuple,
-  type LatestDocPayload,
-  type LeagueKey,
-  type UnitKey,
-} from "./types.ts";
+import { focusOnSlash, mountItemSearch } from "./item-search.ts";
+import { keepFresh } from "./live.ts";
+import { SeriesStore, monthsBack } from "./series.ts";
+import { LEAGUE_CONFIG, type CompactItemLatest, type LatestDocPayload, type LeagueKey, type UnitKey } from "./types.ts";
 
-const DEFAULT_ITEM_ID = "Metadata/Items/Currency/CurrencyFractureRare";
-
-type SpanKey = "24" | "48" | "168" | "720" | "league";
-const SPANS: ReadonlyArray<[SpanKey, string]> = [
-  ["24", "Day"],
-  ["48", "2 days"],
-  ["168", "7 days"],
-  ["720", "30 days"],
-  ["league", "League"],
+const INTERVALS: ReadonlyArray<{ key: Interval; label: string; title: string; hours: number }> = [
+  // `hours`: how much history to load first. Dragging further back loads the rest.
+  { key: "1h", label: "1H", title: "One candle per hour", hours: 9 * 24 },
+  { key: "4h", label: "4H", title: "One candle per 4 hours", hours: 16 * 24 },
+  { key: "1d", label: "D", title: "One candle per day", hours: Infinity },
+  { key: "1w", label: "W", title: "One candle per week", hours: Infinity },
 ];
-
-interface RawSeriesData {
-  hours: Map<number, HourTuple>;
-  days: Map<string, DailyTuple>;
-}
+const COMPARE_COLORS = ["var(--gold)", "var(--cmp2)", "var(--cmp3)"] as const;
+const UNITS: readonly UnitKey[] = ["ex", "div", "chaos"];
 
 const params = new URLSearchParams(location.search);
 let league: LeagueKey = getQueryLeague();
-let itemParam: string = params.get("item") || "";
-let legacyIdParam: string = params.get("id") || "";
-let itemId: string = legacyIdParam || DEFAULT_ITEM_ID;
-let unit: UnitKey | null = parseUnit(params.get("unit"));
-let span: SpanKey = parseSpan(params.get("span"));
+const wanted = params.get("item") || params.get("id") || "divine-orb";
+let unit: UnitKey | null = UNITS.find((u) => u === params.get("unit")) ?? null;
+let flip = params.get("flip") === "1";
+let interval: Interval = parseInterval();
 let showLog = params.get("log") === "1";
-let compareTokens: string[] = (params.get("cmp") || "")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean)
-  .slice(0, 2);
+let compareSlugs = (params.get("cmp") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 2);
+let amount: number | null = null;
 
-let latestData: LatestDocPayload | null = null;
-const todayCache = new Map<CategoryName, Promise<Record<string, Record<string, HourTuple>>>>();
-const seriesCache = new Map<string, Promise<RawSeriesData>>();
-let anchorRates: { divEx: RawSeriesData; chaosEx: RawSeriesData; divC: RawSeriesData } | null = null;
-let moreOpen = false;
+let latest: LatestDocPayload | null = null;
+let store: SeriesStore | null = null;
+let item: CompactItemLatest | null = null;
+let extraMonths = 0;
+let drawRun = 0;
+let loadingOlder = false;
+let chart: CandleChart | null = null;
 
-function parseUnit(raw: string | null): UnitKey | null {
-  return raw === "ex" || raw === "div" || raw === "chaos" ? raw : null;
+function parseInterval(): Interval {
+  const hit = INTERVALS.find((i) => i.key === params.get("i"));
+  if (hit) return hit.key;
+  // Links shared before candles existed carry a time span instead.
+  const span = params.get("span");
+  return span === "league" ? "1d" : span === "168" || span === "720" ? "4h" : "1h";
 }
 
-function parseSpan(raw: string | null): SpanKey {
-  if (raw === "24" || raw === "48" || raw === "168" || raw === "720" || raw === "league") return raw;
-  return "48";
+const $ = (id: string): HTMLElement => document.getElementById(id)!;
+
+function findItem(slugOrId: string): CompactItemLatest | undefined {
+  return latest?.items.find((it) => it.s === slugOrId) ?? latest?.items.find((it) => it.id === slugOrId);
 }
 
-function resolveItemFromLatest(
-  data: LatestDocPayload,
-  slugOrId: string,
-): CompactItemLatest | undefined {
-  return (
-    data.items.find((it) => it.s === slugOrId) ??
-    data.items.find((it) => it.id === slugOrId)
-  );
+function unitsFor(it: CompactItemLatest): UnitKey[] {
+  return UNITS.filter((u) => ORB_IDS[u] !== it.id);
+}
+
+function activeUnit(it: CompactItemLatest): UnitKey {
+  const allowed = unitsFor(it);
+  if (unit && allowed.includes(unit)) return unit;
+  const usual = unitOfItem(it);
+  return allowed.includes(usual) ? usual : allowed[0]!;
 }
 
 function syncUrl(): void {
+  if (!item) return;
   const q = new URLSearchParams();
   if (league !== "sc") q.set("league", league);
-  const currentSlug = latestData?.items.find((it) => it.id === itemId)?.s;
-  if (currentSlug) {
-    q.set("item", currentSlug);
-  } else {
-    q.set("id", itemId);
-  }
+  q.set("item", item.s);
   if (unit) q.set("unit", unit);
-  if (span !== "48") q.set("span", span);
+  if (flip) q.set("flip", "1");
+  if (interval !== "1h") q.set("i", interval);
   if (showLog) q.set("log", "1");
-  if (compareTokens.length > 0) {
-    const cmpSlugs = compareTokens.map((tok) => {
-      const hit = latestData?.items.find((it) => it.id === tok || it.s === tok);
-      return hit?.s ?? tok;
-    });
-    q.set("cmp", cmpSlugs.join(","));
+  if (compareSlugs.length > 0) q.set("cmp", compareSlugs.join(","));
+  history.replaceState(null, "", `/item.html?${q.toString()}`);
+}
+
+// ------------------------------------------------------------------ the two orbs and the rate
+
+/** What one of the left item is worth in the right item right now. */
+function currentRate(it: CompactItemLatest, u: UnitKey): number | null {
+  const p = priceIn(it, u, latest!.anchors);
+  return p === null || p <= 0 ? null : flip ? 1 / p : p;
+}
+
+function plainNumber(n: number): string {
+  if (n >= 100) return Math.round(n).toLocaleString("en-US");
+  return String(Number(n.toPrecision(3)));
+}
+
+function parseAmount(raw: string): number | null {
+  const n = Number(raw.replace(/[\s,]/g, ""));
+  return raw.trim() !== "" && Number.isFinite(n) && n > 0 && n <= 1e9 ? n : null;
+}
+
+/** One is the natural amount, unless one is worth next to nothing. Then a round number reads better. */
+function startAmount(rate: number | null): number {
+  if (rate === null || rate >= 0.01) return 1;
+  return 10 ** Math.ceil(-Math.log10(rate));
+}
+
+function sideHtml(kind: "item" | "orb", it: CompactItemLatest, u: UnitKey): string {
+  if (kind === "orb") {
+    return `<a class="side" href="${itemHref(ORB_SLUGS[u], league)}">${iconHtml(ORB_IDS[u])}<span>${ORB_FULL_NAMES[u]}</span></a>`;
   }
-  history.replaceState(null, "", `item.html?${q.toString()}`);
+  // The three orbs are always at the top of the start page, so there is nothing to pin.
+  const star = UNITS.some((k) => ORB_IDS[k] === it.id) ? "" : starHtml(it.s, esc(it.n), favourites().has(it.s));
+  return `<div class="side">${iconHtml(it.id)}<h1>${esc(it.n)}${star}</h1></div>`;
 }
 
-function monthsForSpan(latestHourId: number, activeSpan: SpanKey): string[] {
-  const end = new Date(latestHourId * 1000);
-  const startHours = activeSpan === "24" ? 48 : activeSpan === "48" ? 72 : activeSpan === "168" ? 200 : 760;
-  const start = new Date((latestHourId - startHours * 3600) * 1000);
-  const out: string[] = [];
-  const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
-  const limit = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 1));
-  while (cursor <= limit) {
-    out.push(cursor.toISOString().slice(0, 7));
-    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-  }
-  return out;
-}
+function renderPair(): void {
+  const it = item!;
+  const u = activeUnit(it);
+  const rate = currentRate(it, u);
+  if (amount === null) amount = startAmount(rate);
+  const gap = it.t === "g";
+  const c = gap ? null : changeIn(it, u, latest!.anchors);
+  const leftName = flip ? ORB_NAMES[u] : UNITS.map((k) => (ORB_IDS[k] === it.id ? ORB_NAMES[k] : "")).join("");
+  const cls = gap ? "is-none" : it.t === "t" ? "is-few" : "";
 
-function getTodayCategory(cat: CategoryName): Promise<Record<string, Record<string, HourTuple>>> {
-  const hit = todayCache.get(cat);
-  if (hit) return hit;
-  const p = fetchTodayCategory(league, cat).then((doc) => doc?.items ?? {});
-  todayCache.set(cat, p);
-  return p;
-}
+  $("pair").innerHTML = `${sideHtml(flip ? "orb" : "item", it, u)}
+    <div class="rate-now ${cls}">
+      <label class="ask"><input id="amount" type="text" inputmode="decimal" autocomplete="off" aria-label="Amount" value="${plainNumber(amount)}"><span>${leftName ? `${leftName} ` : ""}${leftName ? "buys" : "is worth"}</span></label>
+      <output class="num" id="result" for="amount"></output>
+      ${c === null ? "" : `<p class="move">${changeHtml(flip ? invertChange(c) : c)} <span>in 24 h</span></p>`}
+    </div>
+    ${sideHtml(flip ? "item" : "orb", it, u)}
+    <p class="aside" id="aside"></p>`;
+  writeResult();
 
-async function loadSeriesById(
-  id: string,
-  catName: CategoryName,
-  latestHourId: number,
-): Promise<RawSeriesData> {
-  const key = `${league}:${id}:${span}`;
-  const cached = seriesCache.get(key);
-  if (cached) return cached;
-
-  const task = (async (): Promise<RawSeriesData> => {
-    const hours = new Map<number, HourTuple>();
-    const days = new Map<string, DailyTuple>();
-    const slug = itemDocSlug(id);
-
-    if (span === "league") {
-      const d = await fetchDaily(league, slug);
-      if (d) {
-        for (const [k, tuple] of Object.entries(d.days)) {
-          days.set(k, tuple);
-        }
-      }
-      return { hours, days };
-    }
-
-    const months = monthsForSpan(latestHourId, span);
-    const [todayItems, ...histDocs] = await Promise.all([
-      getTodayCategory(catName),
-      ...months.map((m) => fetchHistoryMonth(league, slug, m)),
-    ]);
-
-    for (const hDoc of histDocs) {
-      if (!hDoc) continue;
-      for (const [hKey, tuple] of Object.entries(hDoc.hours)) {
-        const hId = Number(hKey);
-        if (Number.isFinite(hId)) hours.set(hId, tuple);
-      }
-    }
-    const todayHours = todayItems[id];
-    if (todayHours) {
-      for (const [hKey, tuple] of Object.entries(todayHours)) {
-        const hId = Number(hKey);
-        if (Number.isFinite(hId)) hours.set(hId, tuple);
-      }
-    }
-    return { hours, days };
-  })();
-
-  seriesCache.set(key, task);
-  return task;
-}
-
-async function loadItemSeries(item: CompactItemLatest, latestHourId: number): Promise<RawSeriesData> {
-  return loadSeriesById(item.id, CATEGORY_NAMES[item.cat] ?? "currency", latestHourId);
-}
-
-function convertExToUnit(
-  priceEx: number | null,
-  target: UnitKey,
-  tsKey: number | string,
-  isDaily: boolean,
-): number | null {
-  if (priceEx === null || !Number.isFinite(priceEx)) return null;
-  if (target === "ex") return priceEx;
-  const src = target === "div" ? anchorRates?.divEx : anchorRates?.chaosEx;
-  let rate: number | null = null;
-  if (src) {
-    if (isDaily) {
-      rate = src.days.get(String(tsKey))?.[1] ?? null;
-    } else {
-      rate = src.hours.get(Number(tsKey))?.[0] ?? null;
-    }
-  }
-  if (rate === null || rate <= 0) {
-    rate = target === "div" ? latestData?.anchors.divEx.p ?? null : latestData?.anchors.chaosEx.p ?? null;
-  }
-  if (rate === null || rate <= 0) return null;
-  return priceEx / rate;
-}
-
-function shortHourLabel(tsSec: number): string {
-  return new Date(tsSec * 1000).toLocaleString(undefined, {
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-function fullHourLabel(tsSec: number): string {
-  return new Date(tsSec * 1000).toLocaleString(undefined, {
-    weekday: "long",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-function shortDayLabel(dayUtc: string): string {
-  return new Date(`${dayUtc}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function buildPoints(
-  data: RawSeriesData,
-  targetUnit: UnitKey,
-  latestHourId: number,
-  directMode: "normal" | "divC" | "chaosDiv" = "normal",
-): ChartPoint[] {
-  const applyMode = (rawVal: number | null, tsKey: number | string, isDaily: boolean): number | null => {
-    if (rawVal === null || !Number.isFinite(rawVal) || rawVal <= 0) return null;
-    if (directMode === "divC") return rawVal;
-    if (directMode === "chaosDiv") return 1 / rawVal;
-    return convertExToUnit(rawVal, targetUnit, tsKey, isDaily);
+  const input = $("amount") as HTMLInputElement;
+  const fit = (): void => {
+    input.style.width = `${Math.max(1, input.value.length) + 0.6}ch`;
   };
-
-  if (span === "league") {
-    const keys = [...data.days.keys()].sort();
-    return keys.map((dayUtc) => {
-      const tuple = data.days.get(dayUtc)!;
-      return {
-        tsSec: Math.floor(Date.parse(`${dayUtc}T12:00:00Z`) / 1000),
-        labelShort: shortDayLabel(dayUtc),
-        labelFull: shortDayLabel(dayUtc),
-        value: applyMode(tuple[1], dayUtc, true),
-        volDiv: tuple[2],
-        trust: tuple[4] > 0 ? 2 : tuple[1] !== null ? 1 : 0,
-        unusual: false,
-      };
-    });
-  }
-
-  const count = Number(span);
-  const startHour = latestHourId - (count - 1) * 3600;
-  // Find earliest known hour in range to avoid lots of empty leading space on a young league.
-  const sortedKeys = [...data.hours.keys()].sort((a, b) => a - b);
-  const effectiveStart =
-    sortedKeys.length > 0 && sortedKeys[0]! > startHour ? sortedKeys[0]! : startHour;
-  const pts: ChartPoint[] = [];
-  for (let h = effectiveStart; h <= latestHourId; h += 3600) {
-    const tuple = data.hours.get(h);
-    const pEx = tuple ? tuple[0] : null;
-    const isUnusual = tuple ? (tuple[5] & 1) !== 0 : false;
-    pts.push({
-      tsSec: h,
-      labelShort: shortHourLabel(h),
-      labelFull: fullHourLabel(h),
-      value: applyMode(pEx, h, false),
-      volDiv: tuple ? tuple[1] : 0,
-      trust: tuple ? tuple[3] : 0,
-      unusual: isUnusual,
-    });
-  }
-  return pts;
+  fit();
+  input.addEventListener("focus", () => input.select());
+  input.addEventListener("input", () => {
+    fit();
+    amount = parseAmount(input.value);
+    writeResult();
+  });
+  input.addEventListener("blur", () => {
+    if (amount === null) amount = startAmount(currentRate(it, activeUnit(it)));
+    input.value = plainNumber(amount);
+    fit();
+    writeResult();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") input.blur();
+  });
 }
 
-function buildUnitsPerHour(data: RawSeriesData, latestHourId: number): number {
-  if (span === "league") {
-    const vals = [...data.days.values()];
-    if (vals.length === 0) return 0;
-    const totalUnits = vals.reduce((s, d) => s + d[3], 0);
-    return Math.round(totalUnits / (vals.length * 24));
-  }
-  const count = Number(span);
-  const startHour = latestHourId - (count - 1) * 3600;
-  let sum = 0;
-  let hours = 0;
-  for (let h = startHour; h <= latestHourId; h += 3600) {
-    const tuple = data.hours.get(h);
-    if (tuple) {
-      sum += tuple[2];
-      hours++;
-    }
-  }
-  return hours > 0 ? Math.round(sum / hours) : 0;
-}
+function writeResult(): void {
+  const it = item!;
+  const u = activeUnit(it);
+  const rate = currentRate(it, u);
+  const out = $("result");
+  const text = rate === null || amount === null ? "·" : fmtNum(rate * amount);
+  out.textContent = text;
+  out.dataset["len"] = text.length > 9 ? "xl" : text.length > 6 ? "l" : "s";
 
-function renderItemNote(item: CompactItemLatest): void {
-  const el = document.getElementById("item-note");
-  if (!el) return;
-  if (item.t === "g") {
-    el.className = "card note item-note visible few-note";
-    el.textContent =
-      item.age !== undefined
-        ? `No trade in the last hour. Showing the last known price from ${item.age} ${item.age === 1 ? "hour" : "hours"} ago.`
-        : "No trade in the last hour.";
+  // While the amount is being retyped the line below stays as it is, so nothing jumps.
+  if (amount === null) return;
+  const aside = $("aside");
+  if (it.t === "g") {
+    aside.textContent =
+      it.age !== undefined
+        ? `No trades last hour. Last known price, ${it.age} ${it.age === 1 ? "hour" : "hours"} old.`
+        : "No trades last hour.";
     return;
   }
-  if (item.un === 1) {
-    el.className = "card note item-note visible";
-    el.textContent =
-      "Unusual price, more than 5 times from the 24-hour median. Left out of the chart scale.";
+  if (it.un === 1) {
+    aside.textContent = "Unusual price: more than 5 times away from the last 24 hours. Left out of the chart.";
     return;
   }
-  if (item.t === "t") {
-    el.className = "card note item-note visible few-note";
-    el.textContent = "Few trades this hour (under 25 Divine). Prices swing more when few trade.";
+  const own = UNITS.find((k) => ORB_IDS[k] === it.id);
+  const route = own ? (flip ? betterRoute(u, own, latest!.anchors) : betterRoute(own, u, latest!.anchors)) : null;
+  if (route) {
+    aside.innerHTML = `<span class="route" title="Two trades instead of one, at last hour's average prices. Gold fees are not included.">${iconHtml(ORB_IDS[route.via])}Through ${ORB_NAMES[route.via]}: about ${fmtNum(route.rate * amount)}, ${Math.round(route.gainPct)}% more</span>`;
     return;
   }
-  el.className = "card note item-note";
-  el.textContent = "";
+  aside.textContent = it.t === "t" ? "Few trades last hour, so this price can jump." : "";
 }
 
-async function ensureAnchorRates(data: LatestDocPayload): Promise<void> {
-  const byId = new Map(data.items.map((it) => [it.id, it]));
-  const divItem = byId.get(ORB_IDS.div);
-  const chaosItem = byId.get(ORB_IDS.chaos);
-  if (divItem && chaosItem) {
-    const [divEx, chaosEx, divC] = await Promise.all([
-      loadItemSeries(divItem, data.hourId),
-      loadItemSeries(chaosItem, data.hourId),
-      loadSeriesById(PAIR_DIV_CHAOS_ID, "currency", data.hourId),
-    ]);
-    anchorRates = { divEx, chaosEx, divC };
-  }
+// ------------------------------------------------------------------ controls
+
+function renderTools(): void {
+  const it = item!;
+  const u = activeUnit(it);
+  const comparing = compareSlugs.length > 0;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset?.["tool"];
+  $("tools").innerHTML = `<div class="tabs" role="group" aria-label="Priced in">
+      ${unitsFor(it).map((k) => `<button type="button" data-tool="u-${k}" aria-pressed="${k === u}">${ORB_NAMES[k]}</button>`).join("")}
+      <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg>Swap</button>
+    </div>
+    <div class="tabs right" role="group" aria-label="Chart">
+      <button type="button" data-tool="compare" aria-expanded="${!$("compare").hidden}" aria-controls="compare">Compare</button>
+      <button type="button" data-tool="log" aria-pressed="${showLog && !comparing}"${comparing ? " disabled" : ""} title="Equal steps for equal percentages. Useful when a price has multiplied.">Log</button>
+      <i aria-hidden="true"></i>
+      ${INTERVALS.map((i) => `<button type="button" data-tool="i-${i.key}" aria-pressed="${i.key === interval}" title="${i.title}">${i.label}</button>`).join("")}
+    </div>`;
+  if (focused) $("tools").querySelector<HTMLElement>(`[data-tool="${focused}"]`)?.focus();
 }
 
-async function draw(): Promise<void> {
-  if (!latestData) return;
-  const byId = new Map(latestData.items.map((it) => [it.id, it]));
-  let item = itemParam
-    ? resolveItemFromLatest(latestData, itemParam)
-    : byId.get(itemId);
-  if (!item) {
-    item =
-      byId.get(DEFAULT_ITEM_ID) ??
-      latestData.items.find((it) => it.t === "s" && it.id !== ORB_IDS.ex && it.id !== ORB_IDS.div && it.id !== ORB_IDS.chaos) ??
-      latestData.items[0];
-    if (!item) return;
+function onTool(name: string): void {
+  if (name === "compare") {
+    const box = $("compare");
+    box.hidden = !box.hidden;
+    renderTools();
+    if (!box.hidden) box.querySelector("input")?.focus();
+    return;
   }
-  itemId = item.id;
-  itemParam = item.s;
-
-  const activeUnit: UnitKey = unit ?? unitOfItem(item);
-  if (item.id === ORB_IDS.div && activeUnit === "div") unit = "ex";
-  if (item.id === ORB_IDS.chaos && activeUnit === "chaos") unit = "ex";
-  const finalUnit: UnitKey = unit ?? unitOfItem(item);
-
-  document.title = `${item.n} · DivView`;
-  renderItemNote(item);
-
-  await ensureAnchorRates(latestData);
-
-  const directMode: "normal" | "divC" | "chaosDiv" =
-    item.id === ORB_IDS.div && finalUnit === "chaos" && anchorRates && (anchorRates.divC.hours.size > 0 || anchorRates.divC.days.size > 0)
-      ? "divC"
-      : item.id === ORB_IDS.chaos && finalUnit === "div" && anchorRates && (anchorRates.divC.hours.size > 0 || anchorRates.divC.days.size > 0)
-        ? "chaosDiv"
-        : "normal";
-
-  const isGapNow = item.t === "g";
-  const isFewNow = item.t === "t";
-  let headPrice: number | null =
-    finalUnit === "div" ? item.pDiv : finalUnit === "chaos" ? item.pC : item.pEx;
-  let headChange: number | null = isGapNow ? null : item.c24;
-  if (item.id === ORB_IDS.div && finalUnit === "chaos" && latestData.anchors.divC.p !== null) {
-    headPrice = latestData.anchors.divC.p;
-    headChange = latestData.anchors.divC.c24;
-  } else if (item.id === ORB_IDS.chaos && finalUnit === "div" && latestData.anchors.divC.p !== null && latestData.anchors.divC.p > 0) {
-    headPrice = 1 / latestData.anchors.divC.p;
+  if (name === "log") showLog = !showLog;
+  else if (name === "swap") {
+    const rate = item ? currentRate(item, activeUnit(item)) : null;
+    // Turn the question around too: "1 Divine buys 359 Exalted" becomes "359 Exalted buys 1 Divine".
+    amount = rate !== null && amount !== null ? rate * amount : null;
+    flip = !flip;
+  } else if (name.startsWith("u-")) {
+    unit = name.slice(2) as UnitKey;
+    amount = null;
+  } else if (name.startsWith("i-")) {
+    interval = name.slice(2) as Interval;
+    extraMonths = 0;
   }
+  syncUrl();
+  if (name === "swap" || name.startsWith("u-")) renderPair();
+  renderTools();
+  void drawChart();
+}
 
-  const mainSeries =
-    directMode === "normal"
-      ? await loadItemSeries(item, latestData.hourId)
-      : anchorRates!.divC;
-  const rawPoints = buildPoints(mainSeries, finalUnit, latestData.hourId, directMode);
-  const dailyKeys = span === "league" ? [...mainSeries.days.keys()].sort() : [];
-  const lastDailyDayUtc = dailyKeys.length > 0 ? dailyKeys[dailyKeys.length - 1]! : null;
-  const currentDayUtc = new Date(latestData.hourId * 1000).toISOString().slice(0, 10);
-  const points = appendOrUpdateCurrentPoint(
-    rawPoints,
-    {
-      tsSec: latestData.hourId,
-      dayUtc: currentDayUtc,
-      labelFull: fullHourLabel(latestData.hourId),
-      value: headPrice,
-      isUnusual: item.un === 1,
-      isGap: isGapNow,
-    },
-    span === "league",
-    lastDailyDayUtc,
-  );
-
-  const compareSeries: CompareSeries[] = [];
-  const validCompareIds = compareTokens
-    .map((tok) => resolveItemFromLatest(latestData!, tok)?.id)
-    .filter((cid): cid is string => cid !== undefined && cid !== item!.id && byId.has(cid));
-  compareTokens = validCompareIds.map((cid) => byId.get(cid)!.s);
-  if (validCompareIds.length > 0) {
-    const colors = ["var(--gold)", "var(--cmp2)", "var(--cmp3)"];
-    compareSeries.push({
-      name: item.n,
-      color: colors[0]!,
-      values: points.map((p) => p.value),
-      unusual: points.map((p) => p.unusual),
-    });
-    const extras = await Promise.all(
-      validCompareIds.map(async (cid, idx) => {
-        const extraItem = byId.get(cid)!;
-        const extraData = await loadItemSeries(extraItem, latestData!.hourId);
-        const extraPts = buildPoints(extraData, finalUnit, latestData!.hourId);
-        const byTs = new Map(extraPts.map((p) => [p.tsSec, p]));
-        return {
-          name: extraItem.n,
-          color: colors[idx + 1]!,
-          values: points.map((p) => byTs.get(p.tsSec)?.value ?? null),
-          unusual: points.map((p) => byTs.get(p.tsSec)?.unusual ?? false),
-        };
-      }),
-    );
-    compareSeries.push(...extras);
-  }
-
-  const nowClass = isGapNow ? "is-none" : isFewNow ? "is-few" : "";
-  const numClass = isGapNow || isFewNow ? "num-main" : "leaf";
-
-  const pickerOptions = [...latestData.items]
-    .filter((it) => it.id !== item!.id && !validCompareIds.includes(it.id))
-    .sort((a, b) => a.n.localeCompare(b.n))
-    .map((it) => `<option value="${esc(it.s)}">${esc(it.n)}</option>`)
-    .join("");
-
-  const cmpTags = validCompareIds
-    .map((cid) => {
-      const cItem = byId.get(cid);
-      const cName = cItem?.n ?? cid;
-      const cSlug = cItem?.s ?? cid;
-      return `<span class="cmp-tag">${esc(cName)}<button type="button" data-rm-cmp="${esc(cSlug)}" aria-label="Remove ${esc(cName)}">×</button></span>`;
+function renderCompareChips(): void {
+  const chips = $("compare-chips");
+  chips.innerHTML = compareSlugs
+    .map((slug, i) => {
+      const name = esc(findItem(slug)?.n ?? slug);
+      return `<span class="chip"><i style="background:${COMPARE_COLORS[i + 1]}"></i>${name}<button type="button" data-remove="${esc(slug)}" aria-label="Remove ${name}">×</button></span>`;
     })
     .join("");
+  $("compare-search").hidden = compareSlugs.length >= 2;
+  if (compareSlugs.length > 0) $("compare").hidden = false;
+}
 
-  const topEl = document.getElementById("item-top");
-  if (topEl) {
-    topEl.innerHTML = `${iconHtml(item.id, item.n)}
-      <div>
-        <h1>${esc(item.n)}</h1>
-        <div class="now ${nowClass}">
-          <span class="${numClass}">${fmtNum(headPrice)}</span>
-          ${iconHtml(ORB_IDS[finalUnit], ORB_NAMES[finalUnit])}
-          <span class="code">${ORB_CODES[finalUnit]}</span>
-          ${changeHtml(headChange, "small")}
-        </div>
-      </div>
-      <div class="tools">
-        <div class="seg orbs" role="group" aria-label="Priced in">
-          ${(["ex", "div", "chaos"] as const).map((u) => `<button type="button" data-u="${u}" aria-pressed="${u === finalUnit}" title="${ORB_NAMES[u]}">${iconHtml(ORB_IDS[u], ORB_NAMES[u])}</button>`).join("")}
-        </div>
-        <div class="seg" role="group" aria-label="How long">
-          ${SPANS.map(([k, label]) => `<button type="button" data-s="${k}" aria-pressed="${k === span}">${label}</button>`).join("")}
-        </div>
-        <button type="button" class="more-btn" id="more-btn" aria-expanded="${moreOpen}" aria-controls="more-panel">More</button>
-        <div class="card more-panel${moreOpen ? " open" : ""}" id="more-panel">
-          <label class="more-row${validCompareIds.length > 0 ? " is-disabled" : ""}">
-            <span>Log scale</span>
-            <input type="checkbox" id="opt-log"${showLog ? " checked" : ""}${validCompareIds.length > 0 ? " disabled" : ""} />
-          </label>
-          <div style="display:flex;flex-direction:column;gap:0.4rem">
-            <span style="font-size:0.94rem;color:var(--soft)">Compare (up to 3 total)</span>
-            <select class="cmp-select" id="cmp-add" aria-label="Add item to compare"${validCompareIds.length >= 2 ? " disabled" : ""}>
-              <option value="">Add item…</option>
-              ${pickerOptions}
-            </select>
-            ${cmpTags ? `<div class="cmp-tags">${cmpTags}</div>` : ""}
-          </div>
-        </div>
-      </div>`;
+// ------------------------------------------------------------------ chart
 
-    topEl.querySelectorAll<HTMLButtonElement>("[data-u]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        unit = btn.dataset["u"] as UnitKey;
-        syncUrl();
-        void draw();
-      });
-    });
-    topEl.querySelectorAll<HTMLButtonElement>("[data-s]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        span = btn.dataset["s"] as SpanKey;
-        syncUrl();
-        void draw();
-      });
-    });
-    topEl.querySelector("#more-btn")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      moreOpen = !moreOpen;
-      topEl.querySelector("#more-panel")?.classList.toggle("open", moreOpen);
-      (e.currentTarget as HTMLButtonElement).setAttribute("aria-expanded", String(moreOpen));
-    });
-    topEl.querySelector("#opt-log")?.addEventListener("change", (e) => {
-      showLog = (e.target as HTMLInputElement).checked;
-      syncUrl();
-      void draw();
-    });
-    topEl.querySelector("#cmp-add")?.addEventListener("change", (e) => {
-      const val = (e.target as HTMLSelectElement).value;
-      if (!val || compareTokens.length >= 2 || compareTokens.includes(val)) return;
-      compareTokens = [...compareTokens, val];
-      syncUrl();
-      void draw();
-    });
-    topEl.querySelectorAll<HTMLButtonElement>("[data-rm-cmp]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rm = btn.dataset["rmCmp"];
-        compareTokens = compareTokens.filter((c) => c !== rm);
-        syncUrl();
-        void draw();
-      });
-    });
+function currentMonths(): string[] {
+  const cfg = INTERVALS.find((i) => i.key === interval)!;
+  const first = LEAGUE_CONFIG[league].firstMonth;
+  const all = monthsBack(latest!.hourId, 24 * 3660, first);
+  if (cfg.hours === Infinity) return all;
+  return all.slice(0, monthsBack(latest!.hourId, cfg.hours, first).length + extraMonths);
+}
+
+async function drawChart(): Promise<void> {
+  const run = ++drawRun;
+  const it = item!;
+  const u = activeUnit(it);
+  const months = currentMonths();
+  const box = $("chart");
+  box.setAttribute("aria-busy", "true");
+  let points: HourPoint[];
+  let others: Array<{ name: string; points: HourPoint[] }>;
+  try {
+    [points, others] = await Promise.all([
+      store!.points(it, u, flip, months),
+      Promise.all(
+        compareSlugs
+          .map((s) => findItem(s))
+          .filter((x): x is CompactItemLatest => x !== undefined)
+          .map(async (x) => ({ name: x.n, points: await store!.points(x, u, false, months) })),
+      ),
+    ]);
+  } catch {
+    if (run === drawRun) $("facts").innerHTML = `<p>The chart could not be loaded. <button type="button" id="chart-retry">Try again</button></p>`;
+    return;
+  } finally {
+    if (run === drawRun) box.removeAttribute("aria-busy");
   }
+  if (run !== drawRun) return;
 
-  // Optional legend strip when comparing.
-  const chartSection = document.querySelector(".card.chart");
-  let legend = chartSection?.querySelector(".chart-legend") as HTMLElement | null;
-  if (compareSeries.length > 0 && chartSection) {
-    if (!legend) {
-      legend = document.createElement("div");
-      legend.className = "chart-legend";
-      chartSection.prepend(legend);
-    }
-    legend.innerHTML = compareSeries
-      .map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`)
-      .join("");
-  } else if (legend) {
-    legend.remove();
-  }
+  const candles = buildCandles(points, interval);
+  const compare: CompareLine[] =
+    others.length === 0
+      ? []
+      : [{ name: it.n, points }, ...others].map((s, i) => {
+          const byStart = new Map(buildCandles(s.points, interval).map((c) => [c.endSec, c.close]));
+          return { name: s.name, color: COMPARE_COLORS[i]!, values: candles.map((c) => byStart.get(c.endSec) ?? null) };
+        });
 
-  const svg = document.getElementById("item-chart") as unknown as SVGSVGElement | null;
-  const tip = document.getElementById("chart-tip");
-  if (svg && tip) {
-    renderPriceChart({
-      svg,
-      tip,
-      itemName: item.n,
-      unitLabel: ORB_NAMES[finalUnit],
-      points,
-      showLog: validCompareIds.length > 0 ? false : showLog,
-      compare: compareSeries,
-    });
-  }
+  chart ??= new CandleChart(box, () => void loadOlder());
+  chart.update({
+    key: [league, it.id, u, flip, interval, compare.length > 0].join(),
+    candles,
+    interval,
+    unitLabel: flip ? it.n : ORB_NAMES[u],
+    title: flip ? ORB_FULL_NAMES[u] : it.n,
+    log: showLog,
+    compare,
+  });
+  renderFacts(points);
+}
 
-  const { lowest: lo, highest: hi } = computeRangeExtremes(points, headPrice, item.un === 1);
-  const perHour = buildUnitsPerHour(mainSeries, latestData.hourId);
-
-  const factsEl = document.getElementById("item-facts");
-  if (factsEl) {
-    factsEl.innerHTML = `<div class="card">Lowest ${pricedHtml(lo, finalUnit)}</div>
-      <div class="card">Highest ${pricedHtml(hi, finalUnit)}</div>
-      <div class="card">Traded per hour <b>${perHour.toLocaleString("en-US")}</b></div>`;
+async function loadOlder(): Promise<void> {
+  if (loadingOlder || !store || store.olderMonths(currentMonths()).length === 0) return;
+  loadingOlder = true;
+  extraMonths++;
+  try {
+    await drawChart();
+  } finally {
+    loadingOlder = false;
   }
 }
 
-async function init(): Promise<void> {
-  initLook();
-  renderFooter();
+function renderFacts(points: readonly HourPoint[]): void {
+  const ok = (p: HourPoint | undefined): p is HourPoint & { value: number } =>
+    p !== undefined && p.value !== null && !p.unusual;
+  const day = points.slice(-24);
+  const prices = day.filter(ok).map((p) => p.value);
+  const facts: string[] = [];
+  if (prices.length > 1) {
+    facts.push(`24 h range <b>${fmtNum(Math.min(...prices))}</b> to <b>${fmtNum(Math.max(...prices))}</b>`);
+  }
+  const now = points[points.length - 1];
+  const week = points[points.length - 169];
+  if (ok(now) && ok(week)) facts.push(`7 days ${changeHtml((now.value / week.value - 1) * 100)}`);
+  const traded = day.reduce((s, p) => s + p.volDiv, 0);
+  if (traded > 0) facts.push(`Traded in 24 h <b>${fmtCompact(traded)}</b> Divine`);
+  $("facts").innerHTML = facts.map((f) => `<p>${f}</p>`).join("");
+}
+
+// ------------------------------------------------------------------ page
+
+function header(): void {
   renderHeader({
     league,
-    latestHourId: null,
-    forceLate: false,
+    latestHourId: latest?.hourId ?? null,
     onLeague: (next) => {
       league = next;
-      todayCache.clear();
-      seriesCache.clear();
-      anchorRates = null;
-      syncUrl();
+      latest = null;
       void init();
     },
   });
+}
 
-  const topEl = document.getElementById("item-top");
-  if (topEl) {
-    topEl.innerHTML = `<div class="card state-card" style="width:100%">Loading item…</div>`;
+function showState(html: string): void {
+  $("stage").classList.add("is-state");
+  $("state").innerHTML = html;
+}
+
+function renderAll(): void {
+  $("stage").classList.remove("is-state");
+  renderPair();
+  renderTools();
+  renderCompareChips();
+  void drawChart();
+}
+
+function useLatest(data: LatestDocPayload): void {
+  latest = data;
+  store = new SeriesStore(league, data.hourId);
+  const slug = item?.s ?? wanted;
+  item = findItem(slug) ?? null;
+  header();
+  if (!item) {
+    document.title = "DivView";
+    showState(
+      `<h1>Not traded here</h1><p>There is no item called “${esc(slug)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${league === "hc" ? "/?league=hc" : "/"}">all items</a>.</p>`,
+    );
+    return;
   }
+  compareSlugs = compareSlugs.filter((s) => s !== item!.s && findItem(s) !== undefined);
+  document.title = `${item.n} · DivView`;
+  syncUrl();
+  renderAll();
+}
 
+async function init(): Promise<void> {
+  header();
+  if (!item) showState("<p>Loading prices…</p>");
   try {
-    latestData = await fetchLatest(league);
-    renderHeader({
-      league,
-      latestHourId: latestData.hourId,
-      forceLate: false,
-      onLeague: (next) => {
-        league = next;
-        todayCache.clear();
-        seriesCache.clear();
-        anchorRates = null;
-        syncUrl();
-        void init();
-      },
-    });
-    await draw();
-  } catch (err) {
-    if (topEl) {
-      topEl.innerHTML = `<div class="card state-card" style="width:100%">Could not load item: ${esc(err instanceof Error ? err.message : "Unknown error")}</div>`;
-    }
+    useLatest(await fetchLatest(league));
+  } catch {
+    showState(`<h1>No connection to the prices</h1><p>They could not be loaded just now. <button type="button" id="retry">Try again</button></p>`);
   }
 }
 
-document.addEventListener("click", (e) => {
-  if (!moreOpen) return;
-  const target = e.target as HTMLElement;
-  if (target.closest("#more-panel") || target.closest("#more-btn")) return;
-  moreOpen = false;
-  document.getElementById("more-panel")?.classList.remove("open");
-  document.getElementById("more-btn")?.setAttribute("aria-expanded", "false");
+initLook();
+renderFooter();
+header();
+
+focusOnSlash(
+  mountItemSearch($("header-search"), {
+    label: "Find an item",
+    placeholder: "Search",
+    items: () => latest?.items ?? [],
+    onPick: (it) => {
+      location.href = itemHref(it.s, league);
+    },
+  }),
+);
+mountItemSearch($("compare-search"), {
+  label: "Add an item to compare",
+  items: () => (latest?.items ?? []).filter((it) => it.s !== item?.s && !compareSlugs.includes(it.s)),
+  onPick: (it) => {
+    compareSlugs = [...compareSlugs, it.s].slice(0, 2);
+    syncUrl();
+    renderCompareChips();
+    renderTools();
+    void drawChart();
+  },
 });
 
-let resizeTimer: number | undefined;
-addEventListener("resize", () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => {
-    void draw();
-  }, 120);
+document.addEventListener("click", (e) => {
+  const el = e.target as HTMLElement;
+  const tool = el.closest<HTMLElement>("[data-tool]")?.dataset["tool"];
+  if (tool) return onTool(tool);
+  const star = el.closest<HTMLElement>("[data-fav]");
+  if (star) {
+    star.setAttribute("aria-pressed", String(toggleFavourite(star.dataset["fav"]!)));
+    return;
+  }
+  const gone = el.closest<HTMLElement>("[data-remove]")?.dataset["remove"];
+  if (gone) {
+    compareSlugs = compareSlugs.filter((s) => s !== gone);
+    syncUrl();
+    renderCompareChips();
+    renderTools();
+    void drawChart();
+    return;
+  }
+  if (el.id === "retry") void init();
+  if (el.id === "chart-retry") void drawChart();
+});
+
+keepFresh({
+  current: () => (latest ? { league, data: latest } : null),
+  onTick: header,
+  onNew: (data) => {
+    const typing = document.activeElement?.id === "amount";
+    if (typing) return;
+    useLatest(data);
+  },
 });
 
 void init();

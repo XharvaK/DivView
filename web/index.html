@@ -4,27 +4,33 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0a0a0a" />
-  <title>DivView: Path of Exile 2 prices by the hour</title>
+  <meta name="description" content="Path of Exile 2 currency prices, updated every hour from real Currency Exchange trades. Divine, Exalted, Chaos and about 700 other items." />
+  <meta property="og:title" content="DivView" />
+  <meta property="og:description" content="Path of Exile 2 currency prices, updated every hour from real trades." />
+  <meta property="og:type" content="website" />
+  <title>DivView</title>
   <link rel="icon" href="/icons/mark.svg" />
 </head>
 <body>
   <header id="site-header"></header>
   <main>
-    <h1 class="sr">Path of Exile 2 prices by the hour</h1>
-    <p class="card note" id="late-note"></p>
-    <section class="three rates" id="rates"></section>
-    <div class="seg tabs" role="group" aria-label="Which list" id="tabs"></div>
-    <section class="three lists" id="lists"></section>
-    <section class="all">
+    <h1 class="sr">Path of Exile 2 currency prices</h1>
+    <section class="rates" id="rates"></section>
+    <section class="movers" id="movers"></section>
+    <section class="all" id="all" hidden>
       <div class="bar">
-        <h2 id="list-heading">All items</h2>
-        <div class="cats" role="group" aria-label="Category" id="cats"></div>
+        <div class="tabs cats" role="group" aria-label="Category" id="cats"></div>
         <label class="find">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
-          <input type="search" id="search-input" placeholder="Search" aria-label="Search an item" />
+          <input type="search" id="search-input" placeholder="Search" aria-label="Search an item" autocomplete="off" spellcheck="false" />
         </label>
       </div>
-      <div class="grid" id="grid"></div>
+      <table class="items">
+        <caption class="sr" id="table-caption">All items</caption>
+        <thead><tr id="table-head"></tr></thead>
+        <tbody id="table-body"></tbody>
+      </table>
+      <p class="table-note" id="table-note"></p>
     </section>
   </main>
   <footer id="site-footer"></footer>

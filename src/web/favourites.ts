@@ -1,0 +1,30 @@
+const KEY = "divview_favourites";
+
+function read(): string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function favourites(): Set<string> {
+  return new Set(read());
+}
+
+/** Adds or removes an item and returns whether it is a favourite now. */
+export function toggleFavourite(slug: string): boolean {
+  const list = read();
+  const on = !list.includes(slug);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(on ? [...list, slug] : list.filter((s) => s !== slug)));
+  } catch {
+    return !on;
+  }
+  return on;
+}
+
+export function starHtml(slug: string, name: string, on: boolean): string {
+  return `<button type="button" class="star" data-fav="${slug}" aria-pressed="${on}" aria-label="Favourite: ${name}" title="${on ? "Remove from favourites" : "Keep at the top of the start page"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.6 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.8l5.9-.8Z"/></svg></button>`;
+}

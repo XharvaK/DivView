@@ -1,5 +1,7 @@
+import type { Unit } from "../shared/units.ts";
+
 export type LeagueKey = "sc" | "hc";
-export type UnitKey = "ex" | "div" | "chaos";
+export type UnitKey = Unit;
 export type CategoryName =
   | "currency"
   | "omens"
@@ -32,7 +34,7 @@ export const CATEGORY_LABELS: Readonly<Record<CategoryName | "all", string>> = {
   currency: "Currency",
   omens: "Omens",
   essences: "Essences",
-  soulcores: "Soul cores",
+  soulcores: "Runes & cores",
   fragments: "Fragments",
   gems: "Gems",
   other: "All items",
@@ -90,15 +92,8 @@ export interface HistoryMonthPayload {
   hours: Record<string, HourTuple>;
 }
 
-export type DailyTuple = [string, number | null, number, number, number, number];
-
-export interface DailyItemPayload {
-  league: string;
-  itemId: string;
-  days: Record<string, DailyTuple>;
-}
-
-export const LEAGUE_CONFIG: Readonly<Record<LeagueKey, { name: string; slug: string; label: string }>> = {
-  sc: { name: "Conquerors of Wraeclast", slug: "conquerors-of-wraeclast", label: "Softcore" },
-  hc: { name: "HC Conquerors of Wraeclast", slug: "hc-conquerors-of-wraeclast", label: "Hardcore" },
+/** `firstMonth` is the UTC month the league started in: there is no history to ask for before it. */
+export const LEAGUE_CONFIG: Readonly<Record<LeagueKey, { name: string; slug: string; firstMonth: string }>> = {
+  sc: { name: "Conquerors of Wraeclast", slug: "conquerors-of-wraeclast", firstMonth: "2026-12" },
+  hc: { name: "HC Conquerors of Wraeclast", slug: "hc-conquerors-of-wraeclast", firstMonth: "2026-12" },
 };

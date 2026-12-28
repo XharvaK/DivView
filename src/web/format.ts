@@ -1,6 +1,7 @@
 import iconMapJson from "../../data/icon-map.json";
 import { ANCHOR_IDS } from "../shared/types.ts";
-import type { CompactItemLatest, LeagueKey, UnitKey } from "./types.ts";
+import { isLate, nextDueSec } from "../shared/freshness.ts";
+import { LEAGUE_CONFIG, type CompactItemLatest, type LeagueKey, type UnitKey } from "./types.ts";
 
 const ICON_MAP = iconMapJson as Readonly<Record<string, string>>;
 
@@ -28,11 +29,33 @@ export const ORB_CODES: Readonly<Record<UnitKey, string>> = {
 export const LOGO_SVG =
   `<svg viewBox="0 0 31 32" aria-hidden="true"><path stroke-width="4.2" d="M3 9 13 30 21 13 24 17 29 2"/></svg>`;
 
-export const MOON_SVG =
-  `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>`;
+const MOON_SVG =
+  `<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>`;
+const SUN_SVG =
+  `<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>`;
 
 export const FOOT_HTML =
-  `<span>Average of real trades, once an hour. <a href="how.html">How it works</a></span><span>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>`;
+  `<span>Average of real trades, once an hour. <a href="/how.html">How it works</a></span><span>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>`;
+
+export const ORB_FULL_NAMES: Readonly<Record<UnitKey, string>> = {
+  ex: "Exalted Orb",
+  div: "Divine Orb",
+  chaos: "Chaos Orb",
+};
+
+export const ORB_SLUGS: Readonly<Record<UnitKey, string>> = {
+  div: "divine-orb",
+  ex: "exalted-orb",
+  chaos: "chaos-orb",
+};
+
+export function itemHref(slug: string, league: LeagueKey, extra: Readonly<Record<string, string>> = {}): string {
+  const q = new URLSearchParams();
+  if (league !== "sc") q.set("league", league);
+  q.set("item", slug);
+  for (const [k, v] of Object.entries(extra)) q.set(k, v);
+  return `/item.html?${q.toString()}`;
+}
 
 export function esc(s: string): string {
   return String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -54,19 +77,25 @@ export function fmtNum(n: number | null | undefined): string {
   if (n >= 100) return Math.round(n).toLocaleString("en-US");
   if (n >= 10) return n.toFixed(1);
   if (n >= 1) return n.toFixed(2);
+  if (n === 0) return "0";
   if (n >= 0.01) return n.toFixed(3);
-  return n.toPrecision(2);
+  return n.toPrecision(3);
 }
 
-export function unitOfItem(item: Pick<CompactItemLatest, "pDiv">): UnitKey {
+/** Short form for traded value: 842, 17.9k, 1.24M. */
+export function fmtCompact(n: number): string {
+  if (!Number.isFinite(n)) return "·";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M`;
+  if (n >= 1e5) return `${Math.round(n / 1e3)}k`;
+  if (n >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
+  if (n >= 100) return Math.round(n).toLocaleString("en-US");
+  if (n >= 10) return n.toFixed(0);
+  return n > 0 && n < 0.1 ? "<0.1" : n.toFixed(1);
+}
+
+export function unitOfItem(item: Pick<CompactItemLatest, "id" | "pDiv">): UnitKey {
+  if (item.id === ORB_IDS.div) return "ex"; // one Divine is always one Divine
   return (item.pDiv ?? 0) >= 1 ? "div" : "ex";
-}
-
-export function priceInUnit(
-  item: Pick<CompactItemLatest, "pEx" | "pDiv" | "pC">,
-  unit: UnitKey,
-): number | null {
-  return unit === "div" ? item.pDiv : unit === "chaos" ? item.pC : item.pEx;
 }
 
 export function pricedHtml(n: number | null, unit: UnitKey): string {
@@ -79,33 +108,35 @@ export function changeHtml(c: number | null | undefined, tag: "em" | "p" | "smal
   if (Math.abs(c) < 0.5) return `<${tag} class="flat">0%</${tag}>`;
   const cls = c > 0 ? "up" : "down";
   const arrow = c > 0 ? "▲" : "▼";
-  const txt = Math.abs(c) >= 1000 ? "999+" : Math.abs(c).toFixed(0);
+  const txt = Math.abs(c).toLocaleString("en-US", { maximumFractionDigits: 0 });
   return `<${tag} class="${cls}">${arrow} ${txt}%</${tag}>`;
 }
 
 export function formatLocalTime(unixSec: number): string {
-  return new Date(unixSec * 1000).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return new Date(unixSec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
-export function formatAge(latestHourId: number, forceLate = false): { text: string; isLate: boolean } {
-  const endSec = latestHourId + 3600;
-  if (forceLate) {
-    return { text: `${formatLocalTime(endSec)}, 4 hours ago`, isLate: true };
-  }
-  const ageMin = Math.max(0, Math.round((Date.now() / 1000 - endSec) / 60));
-  if (ageMin > 180) {
-    const hrs = Math.round(ageMin / 60);
-    return { text: `${formatLocalTime(endSec)}, ${hrs} hours ago`, isLate: true };
-  }
-  if (ageMin >= 90) {
-    const hrs = Math.round(ageMin / 60);
-    return { text: `${formatLocalTime(endSec)}, ${hrs} hours ago`, isLate: false };
-  }
-  return { text: `${formatLocalTime(endSec)}, ${ageMin} minutes ago`, isLate: false };
+/** "prices from 20:00 to 21:00", with the day in front when that is not today. */
+export function describeFreshness(
+  hourId: number,
+  forceLate = false,
+): { text: string; hint: string; late: boolean } {
+  const nowSec = Date.now() / 1000;
+  const from = forceLate ? hourId - 4 * 3600 : hourId;
+  const late = forceLate || isLate(from, nowSec);
+  const start = new Date(from * 1000);
+  const old = nowSec - from > 20 * 3600;
+  const day = old ? `${start.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ` : "";
+  const due = nextDueSec(hourId);
+  return {
+    text: `prices from ${day}${formatLocalTime(from)} to ${formatLocalTime(from + 3600)}`,
+    hint: late
+      ? "New prices are running late."
+      : due > nowSec
+        ? `Next prices around ${formatLocalTime(due)}.`
+        : "The next prices are due any minute.",
+    late,
+  };
 }
 
 function syncThemeColor(look: "dark" | "light"): void {
@@ -119,9 +150,17 @@ function syncThemeColor(look: "dark" | "light"): void {
   meta.content = color;
 }
 
+function readLook(): string | null {
+  try {
+    return localStorage.getItem("divview_look");
+  } catch {
+    return null;
+  }
+}
+
 export function initLook(): void {
   const q = new URLSearchParams(location.search);
-  const raw = q.get("look") || localStorage.getItem("divview_look") || "dark";
+  const raw = q.get("look") || readLook() || "dark";
   const look: "dark" | "light" = raw === "light" ? "light" : "dark";
   document.documentElement.dataset["look"] = look;
   syncThemeColor(look);
@@ -132,49 +171,56 @@ export function initLook(): void {
   }
 }
 
-export function renderHeader(opts: {
+interface HeaderOptions {
   league: LeagueKey;
   latestHourId: number | null;
-  forceLate: boolean;
+  forceLate?: boolean;
   onLeague?: (next: LeagueKey) => void;
-}): void {
+}
+
+/** Draws the header once. Afterwards only the league and the time change, so typing in it is safe. */
+export function renderHeader(opts: HeaderOptions): void {
   const header = document.getElementById("site-header");
   if (!header) return;
-  const age = opts.latestHourId !== null ? formatAge(opts.latestHourId, opts.forceLate) : null;
-  document.body.classList.toggle("late", age?.isLate ?? false);
 
-  header.innerHTML = `<a class="logo" href="index.html?league=${opts.league}" aria-label="DivView, start page">Div${LOGO_SVG}iew</a>
-    <p class="when"><i></i>${age ? esc(age.text) : "Loading…"}</p>
-    <div class="seg" role="group" aria-label="League">
-      <button type="button" data-league="sc" aria-pressed="${opts.league === "sc"}">Softcore</button>
-      <button type="button" data-league="hc" aria-pressed="${opts.league === "hc"}">Hardcore</button>
-    </div>
-    <button type="button" class="round" id="look-btn" aria-label="Light or dark">${MOON_SVG}</button>`;
-
-  const lookBtn = document.getElementById("look-btn");
-  lookBtn?.addEventListener("click", () => {
-    const next: "dark" | "light" = document.documentElement.dataset["look"] === "light" ? "dark" : "light";
-    document.documentElement.dataset["look"] = next;
-    syncThemeColor(next);
-    localStorage.setItem("divview_look", next);
-  });
-
-  if (opts.onLeague) {
-    header.querySelectorAll<HTMLButtonElement>("[data-league]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = (btn.dataset["league"] === "hc" ? "hc" : "sc") as LeagueKey;
-        if (next === opts.league) return;
-        opts.onLeague!(next);
-      });
-    });
-  } else {
-    header.querySelectorAll<HTMLButtonElement>("[data-league]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = btn.dataset["league"] === "hc" ? "hc" : "sc";
-        location.href = `index.html?league=${next}`;
-      });
+  if (!header.firstElementChild) {
+    header.innerHTML = `<a class="logo" aria-label="DivView, start page">Div${LOGO_SVG}iew</a>
+      <div class="jump" id="header-search"></div>
+      <p class="league-line"><b></b><span></span></p>
+      <div class="tabs" role="group" aria-label="League">
+        <button type="button" data-league="sc">Softcore</button>
+        <button type="button" data-league="hc">Hardcore</button>
+      </div>
+      <button type="button" class="round" id="look-btn" aria-label="Switch between light and dark">${MOON_SVG}${SUN_SVG}</button>`;
+    document.getElementById("look-btn")?.addEventListener("click", () => {
+      const next = document.documentElement.dataset["look"] === "light" ? "dark" : "light";
+      document.documentElement.dataset["look"] = next;
+      syncThemeColor(next);
+      try {
+        localStorage.setItem("divview_look", next);
+      } catch {
+        // Not remembered, still switched.
+      }
     });
   }
+
+  header.querySelector<HTMLAnchorElement>(".logo")!.href = opts.league === "hc" ? "/?league=hc" : "/";
+  for (const btn of header.querySelectorAll<HTMLButtonElement>("[data-league]")) {
+    const key: LeagueKey = btn.dataset["league"] === "hc" ? "hc" : "sc";
+    btn.setAttribute("aria-pressed", String(key === opts.league));
+    btn.onclick = () => {
+      if (key === opts.league) return;
+      if (opts.onLeague) opts.onLeague(key);
+      else location.href = key === "hc" ? "/?league=hc" : "/";
+    };
+  }
+
+  const line = header.querySelector<HTMLElement>(".league-line")!;
+  const fresh = opts.latestHourId !== null ? describeFreshness(opts.latestHourId, opts.forceLate) : null;
+  document.body.classList.toggle("late", fresh?.late ?? false);
+  line.title = fresh?.hint ?? "";
+  line.querySelector("b")!.textContent = LEAGUE_CONFIG[opts.league].name;
+  line.querySelector("span")!.textContent = fresh ? fresh.text + (fresh.late ? ", running late" : "") : "loading prices…";
 }
 
 export function renderFooter(): void {

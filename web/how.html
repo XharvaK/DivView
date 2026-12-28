@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0a0a0a" />
+  <meta name="description" content="Where DivView's Path of Exile 2 prices come from and how they are calculated." />
   <title>How it works · DivView</title>
   <link rel="icon" href="/icons/mark.svg" />
 </head>
@@ -18,17 +19,31 @@
     <section class="card how-card">
       <h2>How a price is made</h2>
       <p>Inside one market, the hourly price is total currency traded divided by total items traded. That is the true average of completed trades in that hour, not asking prices.</p>
-      <p>The three main rates (Divine to Exalted, Chaos to Exalted, Divine to Chaos) each come from their own market and are never forced to match. Going from Divine through Chaos to Exalted can differ by a few percent from trading Divine straight for Exalted.</p>
+      <p>The three main rates (Divine to Exalted, Chaos to Exalted, Divine to Chaos) each come from their own market and are never forced to match. Going from Divine through Chaos to Exalted can differ by several percent from trading Divine straight for Exalted.</p>
       <p>Every other item uses the main market (Divine, Chaos, or Exalted) that had trades in the most different hours of the last 24, with volume in Divine breaking ties.</p>
     </section>
     <section class="card how-card">
+      <h2>How to read the candles</h2>
+      <p>The feed gives one average per hour and no opening or closing price. So a 1H candle runs from the average of the hour before to the average of its own hour: green when the price went up, red when it went down.</p>
+      <p>4H, day and week candles work the same way with more hours inside. Their thin lines show the highest and lowest hourly average. Days and weeks follow your own clock, and weeks start on Monday.</p>
+      <p>Scroll or pinch to zoom, drag to go back in time, double-click to return. The faint bars at the bottom show how much was traded.</p>
+    </section>
+    <section class="card how-card">
+      <h2>Percentages</h2>
+      <p>A change is always measured in the currency shown next to it. An item priced in Divine shows its move against Divine, even when Divine itself went up or down.</p>
+    </section>
+    <section class="card how-card">
       <h2>Grey prices, gaps, and unusual trades</h2>
-      <p>An item with less than 25 Divine of volume in an hour is shown in grey because thin markets swing widely. If the chosen market had no trade in an hour, the chart leaves a gap and the list shows the last known price greyer with its age.</p>
-      <p>Prices more than 5 times away from the item's own 24-hour median are marked unusual and left out of Rising, Falling, and the chart's vertical scale.</p>
+      <p>An item with less than 25 Divine of trades in an hour is shown in grey, because its price can jump. If nothing was traded, the chart leaves a gap and the list shows the last known price.</p>
+      <p>Prices more than 5 times away from the item's own 24-hour median are marked unusual. They are left out of Rising, Falling and the candles, and appear as a small ring on the 1H chart.</p>
+    </section>
+    <section class="card how-card">
+      <h2>Trading through a third orb</h2>
+      <p>When going through a third orb would give at least 3% more than the direct trade, the page says so. It uses last hour's averages and only markets with enough trades. Two trades cost more gold than one, and the price can move in between.</p>
     </section>
     <section class="card how-card">
       <h2>What this page cannot know</h2>
-      <p>There are no open or close prices per hour, so hourly charts are lines with volume bars, never candles. Rare items and unique gear are not on the Currency Exchange feed.</p>
+      <p>The running hour, and anything not sold on the Currency Exchange, such as rare items and unique gear. The hourly volume of Chaos against Exalted is not recorded either, so that chart has no volume bars.</p>
     </section>
     <section class="card how-card">
       <h2>Item icons</h2>

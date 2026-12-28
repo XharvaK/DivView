@@ -63,6 +63,8 @@ Measured on **2026-12-28** from real cached GGG hours (`Conquerors of Wraeclast`
 
 ## Traffic Comparison: 100 / 1,000 / 10,000 Visitors / Day (REST + `DecompressionStream`)
 
+> **Changed after these measurements.** The browser no longer drops its copies at `:00` UTC, which was before new prices were published. `latest` is asked for again once the next hour can be out (12 minutes after it closes), `today` is kept until `latest` moves on, `history` until the next UTC day and closed months for good. An open, visible tab asks for `latest` by itself, about once an hour. An item priced in Divine or Chaos also reads the `history` of the three orb rates (3 small documents, once per UTC day). The site no longer reads `daily`: day and week candles are built from `history`. The tables below were not measured again.
+
 Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-page views (`today/currency` 12h avg ≈ `31 KB` base64 + `history` ≈ `3 KB` base64), cached in browser until next `:00` UTC (`1.2×` fetches/visit). Hosting transfer uses real measured Phase 4.5 build sizes: **~165 KB** cold (`22.05` shell + `6.92` item + `19.10` STIX latin + `~117` first 24 icons) and **~0 KB** warm (immutable cache); tables below show blended `25%` cold ≈ **`~41 KB`/visit** plus the all-cold floor.
 
 ### Option 1 — Pure Firestore (`latest` + `today` + `history` via REST `payloadGz`)
