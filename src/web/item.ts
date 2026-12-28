@@ -1,4 +1,5 @@
 import "./styles.css";
+import { appendOrUpdateCurrentPoint, computeRangeExtremes } from "../shared/item-stats.ts";
 import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
 import { renderPriceChart, type ChartPoint, type CompareSeries } from "./chart.ts";
 import { fetchDaily, fetchHistoryMonth, fetchLatest, fetchTodayCategory } from "./firestore-client.ts";
@@ -379,11 +380,39 @@ async function draw(): Promise<void> {
         ? "chaosDiv"
         : "normal";
 
+  const isGapNow = item.t === "g";
+  const isFewNow = item.t === "t";
+  let headPrice: number | null =
+    finalUnit === "div" ? item.pDiv : finalUnit === "chaos" ? item.pC : item.pEx;
+  let headChange: number | null = isGapNow ? null : item.c24;
+  if (item.id === ORB_IDS.div && finalUnit === "chaos" && latestData.anchors.divC.p !== null) {
+    headPrice = latestData.anchors.divC.p;
+    headChange = latestData.anchors.divC.c24;
+  } else if (item.id === ORB_IDS.chaos && finalUnit === "div" && latestData.anchors.divC.p !== null && latestData.anchors.divC.p > 0) {
+    headPrice = 1 / latestData.anchors.divC.p;
+  }
+
   const mainSeries =
     directMode === "normal"
       ? await loadItemSeries(item, latestData.hourId)
       : anchorRates!.divC;
-  const points = buildPoints(mainSeries, finalUnit, latestData.hourId, directMode);
+  const rawPoints = buildPoints(mainSeries, finalUnit, latestData.hourId, directMode);
+  const dailyKeys = span === "league" ? [...mainSeries.days.keys()].sort() : [];
+  const lastDailyDayUtc = dailyKeys.length > 0 ? dailyKeys[dailyKeys.length - 1]! : null;
+  const currentDayUtc = new Date(latestData.hourId * 1000).toISOString().slice(0, 10);
+  const points = appendOrUpdateCurrentPoint(
+    rawPoints,
+    {
+      tsSec: latestData.hourId,
+      dayUtc: currentDayUtc,
+      labelFull: fullHourLabel(latestData.hourId),
+      value: headPrice,
+      isUnusual: item.un === 1,
+      isGap: isGapNow,
+    },
+    span === "league",
+    lastDailyDayUtc,
+  );
 
   const compareSeries: CompareSeries[] = [];
   const validCompareIds = compareTokens
@@ -415,17 +444,6 @@ async function draw(): Promise<void> {
     compareSeries.push(...extras);
   }
 
-  const isGapNow = item.t === "g";
-  const isFewNow = item.t === "t";
-  let headPrice: number | null =
-    finalUnit === "div" ? item.pDiv : finalUnit === "chaos" ? item.pC : item.pEx;
-  let headChange: number | null = isGapNow ? null : item.c24;
-  if (item.id === ORB_IDS.div && finalUnit === "chaos" && latestData.anchors.divC.p !== null) {
-    headPrice = latestData.anchors.divC.p;
-    headChange = latestData.anchors.divC.c24;
-  } else if (item.id === ORB_IDS.chaos && finalUnit === "div" && latestData.anchors.divC.p !== null && latestData.anchors.divC.p > 0) {
-    headPrice = 1 / latestData.anchors.divC.p;
-  }
   const nowClass = isGapNow ? "is-none" : isFewNow ? "is-few" : "";
   const numClass = isGapNow || isFewNow ? "num-main" : "leaf";
 
@@ -552,11 +570,7 @@ async function draw(): Promise<void> {
     });
   }
 
-  const normalVals = points
-    .filter((p) => !p.unusual && p.value !== null && Number.isFinite(p.value))
-    .map((p) => p.value!);
-  const lo = normalVals.length > 0 ? Math.min(...normalVals) : null;
-  const hi = normalVals.length > 0 ? Math.max(...normalVals) : null;
+  const { lowest: lo, highest: hi } = computeRangeExtremes(points, headPrice, item.un === 1);
   const perHour = buildUnitsPerHour(mainSeries, latestData.hourId);
 
   const factsEl = document.getElementById("item-facts");

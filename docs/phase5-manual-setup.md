@@ -6,9 +6,13 @@ Nothing in this guide runs automatically, and nothing creates a billing account 
 
 1. Open [https://console.firebase.google.com/](https://console.firebase.google.com/) and sign in.
 2. Click **Create a project** (or **Add project**).
-3. Enter a project name (for example `divview-poe2`) and note the generated **Project ID** (lowercase, e.g. `divview-poe2-abc12`).
-4. Disable **Google Analytics** (DivView uses no tracking or cookies), then click **Create project**.
-5. Confirm the bottom-left plan badge reads **Spark plan** (no card attached).
+3. Enter the project name `DivView`.
+4. **Before clicking Continue / Create project**, edit the **Project ID** — it **can never be changed later**:
+   - Directly below the **Project name** field, click the small **pencil (Edit)** icon next to the auto-generated project ID chip (e.g. `divview-12345`).
+   - Replace it with **`divview`** so the live address becomes **`https://divview.web.app`**.
+   - Wait for the checkmark confirming availability. If `divview` is already taken, use **`divview-poe2`** (`https://divview-poe2.web.app`), or **`divview-app`** (`https://divview-app.web.app`).
+5. Disable **Google Analytics** (DivView uses no tracking or cookies), then click **Create project**.
+6. Confirm the bottom-left plan badge reads **Spark plan** (no card attached).
 
 ## 2. Create the Firestore Database and Choose `europe-west3` (Frankfurt)
 
@@ -66,15 +70,17 @@ Steps:
    npx firebase use your-project-id
    npx firebase deploy --only firestore:rules,firestore:indexes
    ```
-2. Run the single-pass whole-league backfill from your cached files (writes each `history` and `daily` doc once, ~2,700–3,000 writes total — well under 20,000/day). Use Google Application Default Credentials (`gcloud auth application-default login` once, or a temporary local SA key that you delete immediately after and NEVER put inside the repo):
+2. Run the single-pass whole-league backfill from your cached files (writes each `history` and `daily` doc once, ~2,835 writes total — well under 20,000/day). Authenticate once with Google Cloud Application Default Credentials (no key file):
    ```powershell
-   npm run backfill -- --project your-project-id --dry-run
-   npm run backfill -- --project your-project-id --verify
+   gcloud auth application-default login
+   npm run backfill -- --project divview --dry-run
+   npm run backfill -- --project divview --verify
    ```
+   *(Replace `divview` with your actual project ID if you had to use a fallback.)*
 3. Build and publish the site to Firebase Hosting for the first time:
    ```powershell
-   $env:VITE_FIRESTORE_EMULATOR_HOST=""; $env:VITE_FIREBASE_PROJECT_ID="your-project-id"; npm run build
+   $env:VITE_FIRESTORE_EMULATOR_HOST=""; $env:VITE_FIREBASE_PROJECT_ID="divview"; npm run build
    npx firebase deploy --only hosting
    ```
 4. Open **GitHub → Actions → Collect hourly prices → Run workflow** once to confirm the keyless hourly collector succeeds end-to-end.
-5. Check the live site (`https://your-project-id.web.app`) for fresh rates, working item pages (`item.html?item=fracturing-orb`), and no browser console errors.
+5. Check the live site (`https://divview.web.app`) for fresh rates, working item pages (`item.html?item=fracturing-orb`), and no browser console errors.

@@ -108,10 +108,23 @@ export function formatAge(latestHourId: number, forceLate = false): { text: stri
   return { text: `${formatLocalTime(endSec)}, ${ageMin} minutes ago`, isLate: false };
 }
 
+function syncThemeColor(look: "dark" | "light"): void {
+  const color = look === "light" ? "#efe9dd" : "#0a0a0a";
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  meta.content = color;
+}
+
 export function initLook(): void {
   const q = new URLSearchParams(location.search);
-  const look = q.get("look") || localStorage.getItem("divview_look") || "dark";
-  document.documentElement.dataset["look"] = look === "light" ? "light" : "dark";
+  const raw = q.get("look") || localStorage.getItem("divview_look") || "dark";
+  const look: "dark" | "light" = raw === "light" ? "light" : "dark";
+  document.documentElement.dataset["look"] = look;
+  syncThemeColor(look);
   if (q.get("font") === "stix") {
     document.documentElement.dataset["font"] = "stix";
   } else {
@@ -140,8 +153,9 @@ export function renderHeader(opts: {
 
   const lookBtn = document.getElementById("look-btn");
   lookBtn?.addEventListener("click", () => {
-    const next = document.documentElement.dataset["look"] === "light" ? "dark" : "light";
+    const next: "dark" | "light" = document.documentElement.dataset["look"] === "light" ? "dark" : "light";
     document.documentElement.dataset["look"] = next;
+    syncThemeColor(next);
     localStorage.setItem("divview_look", next);
   });
 
