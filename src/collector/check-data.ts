@@ -1,10 +1,11 @@
 import type { Firestore } from "firebase-admin/firestore";
-import type {
-  CollectorMeta,
-  DailyItemPayload,
-  HistoryMonthPayload,
-  LatestDocPayload,
-  TodayCategoryPayload,
+import {
+  decodeDocPayload,
+  type CollectorMeta,
+  type DailyItemPayload,
+  type HistoryMonthPayload,
+  type LatestDocPayload,
+  type TodayCategoryPayload,
 } from "./schema.ts";
 
 export interface IntegrityReport {
@@ -28,7 +29,8 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
   // Check latest docs
   const latestSnaps = await db.collection("latest").get();
   for (const doc of latestSnaps.docs) {
-    const payload = JSON.parse((doc.data() as { payload: string }).payload) as LatestDocPayload;
+    const payload = decodeDocPayload<LatestDocPayload>(doc.data() as Record<string, unknown>);
+    if (!payload) continue;
     for (const [k, a] of Object.entries(payload.anchors)) {
       if (k === "triGapPct") continue;
       if (typeof a === "object" && a && a.p !== null && a.p <= 0) {
@@ -48,10 +50,11 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
     }
   }
 
-  // Check today docs (maps guarantee unique keys, also verify numeric keys & no zero prices)
+  // Check today docs
   const todaySnaps = await db.collection("today").get();
   for (const doc of todaySnaps.docs) {
-    const payload = JSON.parse((doc.data() as { payload: string }).payload) as TodayCategoryPayload;
+    const payload = decodeDocPayload<TodayCategoryPayload>(doc.data() as Record<string, unknown>);
+    if (!payload) continue;
     for (const [itemId, hourMap] of Object.entries(payload.items)) {
       const seen = new Set<number>();
       for (const [hKey, tuple] of Object.entries(hourMap)) {
@@ -69,7 +72,8 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
   // Check history docs
   const histSnaps = await db.collection("history").get();
   for (const doc of histSnaps.docs) {
-    const payload = JSON.parse((doc.data() as { payload: string }).payload) as HistoryMonthPayload;
+    const payload = decodeDocPayload<HistoryMonthPayload>(doc.data() as Record<string, unknown>);
+    if (!payload) continue;
     const seen = new Set<number>();
     for (const [hKey, tuple] of Object.entries(payload.hours)) {
       const h = Number(hKey);
@@ -85,7 +89,8 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
   // Check daily docs
   const dailySnaps = await db.collection("daily").get();
   for (const doc of dailySnaps.docs) {
-    const payload = JSON.parse((doc.data() as { payload: string }).payload) as DailyItemPayload;
+    const payload = decodeDocPayload<DailyItemPayload>(doc.data() as Record<string, unknown>);
+    if (!payload) continue;
     for (const [dKey, tuple] of Object.entries(payload.days)) {
       if (tuple[1] !== null && tuple[1] <= 0) {
         zeroOrNegativePrices.push(`daily/${doc.id} d=${dKey} pEx=${tuple[1]}`);

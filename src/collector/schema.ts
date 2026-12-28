@@ -1,4 +1,11 @@
-import { ANCHOR_IDS, type AnchorId, type HourLeagueSnapshot, type RawHourResponse, type RawMarketRecord } from "../shared/types.ts";
+import { gunzipSync, gzipSync } from "node:zlib";
+import {
+  ANCHOR_IDS,
+  type AnchorId,
+  type HourLeagueSnapshot,
+  type RawHourResponse,
+  type RawMarketRecord,
+} from "../shared/types.ts";
 
 export type ItemCategory =
   | "currency"
@@ -9,13 +16,36 @@ export type ItemCategory =
   | "gems"
   | "other";
 
+export const ALL_CATEGORIES: readonly ItemCategory[] = [
+  "currency",
+  "omens",
+  "essences",
+  "soulcores",
+  "fragments",
+  "gems",
+  "other",
+];
+
+export const CATEGORY_TO_CODE: Readonly<Record<ItemCategory, number>> = {
+  currency: 0,
+  omens: 1,
+  essences: 2,
+  soulcores: 3,
+  fragments: 4,
+  gems: 5,
+  other: 6,
+};
+
 export interface ItemMeta {
   name: string;
   itemClass: string;
 }
 
+// Item sparklines dropped (Design C does not draw them on start-page rows).
 export interface CompactItemLatest {
   id: string;
+  n: string; // display name
+  cat: number; // CATEGORY_TO_CODE
   pEx: number | null;
   pDiv: number | null;
   pC: number | null;
@@ -27,7 +57,6 @@ export interface CompactItemLatest {
   un?: 1; // unusual (>5x or <0.2x 24h median)
   sh?: 1; // anchor shifted
   age?: number; // gap age hours
-  spk: Array<number | null>; // 48h or available sparkline in Ex
 }
 
 export interface LatestDocPayload {
@@ -78,11 +107,15 @@ export interface DailyItemPayload {
 export interface CollectorGapNote {
   hourId: number;
   reason: string;
-  recordedAtUtc: string;
+  firstSeenUtc: string;
+  lastRetryUtc: string;
+  attempts: number;
+  resolved?: boolean;
 }
 
 export interface CollectorMeta {
   lastFinishedHour: number | null;
+  lastFlushedDay: string | null;
   lastRunUtc: string | null;
   lastError: string | null;
   gaps: CollectorGapNote[];
@@ -95,6 +128,28 @@ export const ANCHOR_SET: ReadonlySet<string> = new Set<string>([
   ANCHOR_IDS.EXALTED,
   ANCHOR_IDS.CHAOS,
 ]);
+
+export function encodeGz(obj: unknown): Buffer {
+  return gzipSync(Buffer.from(JSON.stringify(obj), "utf8"), { level: 9 });
+}
+
+export function decodeGz<T>(raw: Buffer | Uint8Array): T {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  return JSON.parse(gunzipSync(buf).toString("utf8")) as T;
+}
+
+export function decodeDocPayload<T>(data: Record<string, unknown> | undefined): T | null {
+  if (!data) return null;
+  const gz = data["payloadGz"];
+  if (gz instanceof Uint8Array || Buffer.isBuffer(gz)) {
+    return decodeGz<T>(gz);
+  }
+  const str = data["payload"];
+  if (typeof str === "string") {
+    return JSON.parse(str) as T;
+  }
+  return null;
+}
 
 export function leagueSlug(league: string): string {
   return league.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -133,10 +188,23 @@ export function roundSig(v: number | null, sig = 5): number | null {
 export function classifyCategory(itemId: string, itemClass = ""): ItemCategory {
   if (itemClass === "Omen" || itemId.includes("/Omen")) return "omens";
   if (itemClass === "SoulCore" || itemId.includes("/SoulCores/")) return "soulcores";
-  if (itemClass === "MapFragment" || itemClass === "Breachstone" || itemClass === "PinnacleKeyStackable" || itemClass === "VaultKey") return "fragments";
+  if (
+    itemClass === "MapFragment" ||
+    itemClass === "Breachstone" ||
+    itemClass === "PinnacleKeyStackable" ||
+    itemClass === "VaultKey"
+  ) {
+    return "fragments";
+  }
   if (itemClass.includes("Gem") || itemId.includes("/Gems/")) return "gems";
   if (itemId.includes("Essence")) return "essences";
-  if (itemClass === "StackableCurrency" || itemClass === "AtlasCurrency" || itemId.includes("/Currency/")) return "currency";
+  if (
+    itemClass === "StackableCurrency" ||
+    itemClass === "AtlasCurrency" ||
+    itemId.includes("/Currency/")
+  ) {
+    return "currency";
+  }
   return "other";
 }
 
@@ -228,15 +296,30 @@ export function buildHourTupleForItem(snap: HourLeagueSnapshot, itemId: string):
 
 export function buildLatestPayload(
   series: readonly HourLeagueSnapshot[],
-  itemSparkHours = 24,
+  itemsMeta: Record<string, ItemMeta>,
+  prevLatest: LatestDocPayload | null = null,
 ): LatestDocPayload {
   const latest = series[series.length - 1]!;
   const prev24 = series.find((s) => s.hourId === latest.hourId - 24 * 3600) ?? null;
-  const itemSparkSlice = series.slice(-itemSparkHours);
 
   const anchorDivEx = latest.anchors.divineInExalted?.priceInAnchor ?? null;
   const anchorChaosEx = latest.anchors.chaosInExalted?.priceInAnchor ?? null;
   const anchorDivC = latest.anchors.divineInChaos?.priceInAnchor ?? null;
+
+  const appendAnchorSpk = (
+    prevArr: Array<number | null> | undefined,
+    prevHour: number | undefined,
+    currVal: number | null,
+    fromSeries: Array<number | null>,
+  ): Array<number | null> => {
+    if (prevArr && prevHour !== undefined && prevHour === latest.hourId - 3600) {
+      return [...prevArr, roundSig(currVal, 4)].slice(-48);
+    }
+    if (prevArr && prevHour !== undefined && prevHour === latest.hourId) {
+      return [...prevArr.slice(0, -1), roundSig(currVal, 4)].slice(-48);
+    }
+    return fromSeries.slice(-48);
+  };
 
   const allIds = new Set<string>();
   for (const id of Object.keys(latest.items)) allIds.add(id);
@@ -252,7 +335,9 @@ export function buildLatestPayload(
   for (const id of [...allIds].sort()) {
     const it = latest.items[id];
     const gap = latest.gaps[id];
-    const spk = itemSparkSlice.map((s) => roundSig(s.items[id]?.priceInExalted ?? null, 3));
+    const meta = itemsMeta[id];
+    const name = meta?.name ?? id;
+    const cat = CATEGORY_TO_CODE[classifyCategory(id, meta?.itemClass)];
     if (it) {
       const p24 = prev24?.items[id];
       const c24 = pctChange(it.priceInExalted, p24?.priceInExalted);
@@ -273,6 +358,8 @@ export function buildLatestPayload(
       }
       const row: CompactItemLatest = {
         id,
+        n: name,
+        cat,
         pEx: roundSig(it.priceInExalted, 5),
         pDiv: roundSig(it.priceInDivine, 5),
         pC: roundSig(it.priceInChaos, 5),
@@ -281,7 +368,6 @@ export function buildLatestPayload(
         u: it.itemVolume,
         anc: anchorCode(it.sourceAnchor),
         t: it.trust === "solid" ? "s" : "t",
-        spk,
       };
       if (it.isUnusual) row.un = 1;
       if (it.anchorChanged) row.sh = 1;
@@ -290,6 +376,8 @@ export function buildLatestPayload(
       if (!ANCHOR_SET.has(id)) gapCount++;
       const row: CompactItemLatest = {
         id,
+        n: name,
+        cat,
         pEx: roundSig(gap.lastKnown?.priceInExalted ?? null, 5),
         pDiv: roundSig(gap.lastKnown?.priceInDivine ?? null, 5),
         pC: roundSig(gap.lastKnown?.priceInChaos ?? null, 5),
@@ -298,7 +386,6 @@ export function buildLatestPayload(
         u: 0,
         anc: anchorCode(gap.selectedAnchor),
         t: "g",
-        spk,
       };
       if (gap.anchorChanged) row.sh = 1;
       if (gap.lastKnown) row.age = gap.lastKnown.ageHours;
@@ -314,19 +401,34 @@ export function buildLatestPayload(
         p: roundSig(anchorDivEx, 5),
         c24: pctChange(anchorDivEx, prev24?.anchors.divineInExalted?.priceInAnchor),
         vDiv: latest.anchors.divineInExalted?.itemVolume ?? 0,
-        spk: series.map((s) => roundSig(s.anchors.divineInExalted?.priceInAnchor ?? null, 4)),
+        spk: appendAnchorSpk(
+          prevLatest?.anchors.divEx.spk,
+          prevLatest?.hourId,
+          anchorDivEx,
+          series.map((s) => roundSig(s.anchors.divineInExalted?.priceInAnchor ?? null, 4)),
+        ),
       },
       chaosEx: {
         p: roundSig(anchorChaosEx, 5),
         c24: pctChange(anchorChaosEx, prev24?.anchors.chaosInExalted?.priceInAnchor),
         vDiv: Number((latest.anchors.chaosInExalted?.volumeInDivine ?? 0).toFixed(0)),
-        spk: series.map((s) => roundSig(s.anchors.chaosInExalted?.priceInAnchor ?? null, 4)),
+        spk: appendAnchorSpk(
+          prevLatest?.anchors.chaosEx.spk,
+          prevLatest?.hourId,
+          anchorChaosEx,
+          series.map((s) => roundSig(s.anchors.chaosInExalted?.priceInAnchor ?? null, 4)),
+        ),
       },
       divC: {
         p: roundSig(anchorDivC, 5),
         c24: pctChange(anchorDivC, prev24?.anchors.divineInChaos?.priceInAnchor),
         vDiv: latest.anchors.divineInChaos?.itemVolume ?? 0,
-        spk: series.map((s) => roundSig(s.anchors.divineInChaos?.priceInAnchor ?? null, 4)),
+        spk: appendAnchorSpk(
+          prevLatest?.anchors.divC.spk,
+          prevLatest?.hourId,
+          anchorDivC,
+          series.map((s) => roundSig(s.anchors.divineInChaos?.priceInAnchor ?? null, 4)),
+        ),
       },
       triGapPct:
         latest.anchors.triangleGapPct !== null

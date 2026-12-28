@@ -8,17 +8,27 @@
     "test:phase3": "node --test src/collector/phase3.test.ts",
     "items:refresh": "node src/collector/items.ts",
     "icons:download": "node src/collector/download-icons.ts",
+    "icons:compress": "node src/collector/compress-icons.ts",
     "collect": "node src/collector/run-collector.ts",
+    "archive:month": "node src/collector/export-closed-month.ts",
+    "seed:emulator": "node src/collector/seed-emulator.ts",
     "phase1:fetch": "node src/collector/fetch-phase1.ts",
     "phase1:analyze": "node src/collector/analyze-phase1.ts",
     "phase2:export": "node src/collector/export-phase2-data.ts",
-    "probe:lag": "node src/collector/probe-lag.ts"
+    "probe:lag": "node src/collector/probe-lag.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck:web": "tsc -p tsconfig.web.json --noEmit"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",
+    "@fontsource/vollkorn": "^6.0.1",
     "@types/node": "^26.6.12",
     "firebase": "^13.5.1",
-    "typescript": "^7.1.2"
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
   },
   "dependencies": {
     "firebase-admin": "^14.7.0"

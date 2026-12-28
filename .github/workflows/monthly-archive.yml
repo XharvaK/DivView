@@ -1,0 +1,85 @@
+name: Monthly Closed-Month Archive & Hosting Publish
+
+on:
+  schedule:
+    # 2nd of every month at 03:15 UTC: archives the previous closed UTC month,
+    # commits public/history/ (resets GitHub's 60-day public-repo inactivity timer),
+    # and publishes Firebase Hosting with the dedicated Hosting-only deployer account.
+    - cron: '15 3 2 * *'
+  workflow_dispatch:
+    inputs:
+      month:
+        description: 'Month to export (YYYY-MM). Leave empty for previous UTC month.'
+        required: false
+        type: string
+
+concurrency:
+  group: divview-monthly-archive
+  cancel-in-progress: false
+
+# Only this monthly workflow can commit to public/history/. Hourly collect.yml stays contents: read.
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  archive-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate as Firestore collector (read closed month)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_COLLECTOR_SA }}
+
+      - name: Export closed month history to public/history/
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          if [ -n "${{ inputs.month }}" ]; then
+            npm run archive:month -- "${{ inputs.month }}"
+          else
+            npm run archive:month
+          fi
+
+      - name: Commit archive (resets 60-day public repo activity timer)
+        run: |
+          if [ -n "$(git status --porcelain public/history)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/history
+            git commit -m "Archive closed month history"
+            git push
+          else
+            echo "No new archive files to commit."
+          fi
+
+      - name: Build web app
+        env:
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: npm run build
+
+      - name: Authenticate as Hosting deployer (roles/firebasehosting.admin only)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_HOSTING_DEPLOYER_SA }}
+
+      - name: Publish closed months and app to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          projectId: ${{ secrets.FIREBASE_PROJECT_ID }}
+          channelId: live

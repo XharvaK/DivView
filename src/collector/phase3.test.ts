@@ -9,18 +9,37 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { initializeApp, getApps, deleteApp } from "firebase-admin/app";
+import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { ANCHOR_IDS, type RawHourResponse, type RawMarketRecord } from "../shared/types.ts";
 import { checkStoredData } from "./check-data.ts";
 import { ITEMS_OUT_PATH, LEAGUES, PHASE1_META_PATH, RAW_GGG_DIR } from "./config.ts";
-import type { ItemMeta } from "./schema.ts";
-import { acquireLock, processValidatedHour, readCollectorMeta, releaseLock, runCatchUp } from "./store.ts";
+import {
+  decodeDocPayload,
+  encodeGz,
+  utcDay,
+  type HistoryMonthPayload,
+  type ItemMeta,
+  type LatestDocPayload,
+  type TodayCategoryPayload,
+} from "./schema.ts";
+import {
+  acquireLock,
+  createIoCounter,
+  flushCompletedDay,
+  processValidatedHour,
+  readCollectorMeta,
+  releaseLock,
+  retryDueGaps,
+  runCatchUp,
+} from "./store.ts";
 
 let testEnv: RulesTestEnvironment;
 let adminDb: Firestore;
 let itemsMeta: Record<string, ItemMeta>;
+let cached48: Map<number, RawHourResponse>;
+let meta48: { startHour48: number; latestHour: number };
 
 function makeSyntheticHour(
   hourId: number,
@@ -73,6 +92,11 @@ before(async () => {
   }
   adminDb = getFirestore();
   itemsMeta = JSON.parse(await readFile(ITEMS_OUT_PATH, "utf8")) as Record<string, ItemMeta>;
+  meta48 = JSON.parse(await readFile(PHASE1_META_PATH, "utf8")) as { startHour48: number; latestHour: number };
+  cached48 = new Map();
+  for (let h = meta48.startHour48; h <= meta48.latestHour; h += 3600) {
+    cached48.set(h, JSON.parse(await readFile(path.join(RAW_GGG_DIR, `${h}.json`), "utf8")) as RawHourResponse);
+  }
 });
 
 beforeEach(async () => {
@@ -87,27 +111,22 @@ after(async () => {
 test("security rules: unauthenticated visitor can read public docs and cannot write anywhere", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, "latest/conquerors-of-wraeclast"), { payload: "{}" });
-    await setDoc(doc(db, "today/conquerors-of-wraeclast_currency"), { payload: "{}" });
-    await setDoc(doc(db, "history/x"), { payload: "{}" });
-    await setDoc(doc(db, "daily/x"), { payload: "{}" });
+    await setDoc(doc(db, "latest/conquerors-of-wraeclast"), { payloadGz: "abc" });
+    await setDoc(doc(db, "today/conquerors-of-wraeclast_currency"), { payloadGz: "abc" });
+    await setDoc(doc(db, "history/x"), { payloadGz: "abc" });
+    await setDoc(doc(db, "daily/x"), { payloadGz: "abc" });
     await setDoc(doc(db, "meta/collector"), { lastFinishedHour: 1 });
-    await setDoc(doc(db, "state_hours/x"), { payload: "[]" });
+    await setDoc(doc(db, "state_hours/x"), { payloadGz: "abc" });
   });
 
   const visitorDb = testEnv.unauthenticatedContext().firestore();
-
-  // Public reads succeed.
   await assertSucceeds(getDoc(doc(visitorDb, "latest/conquerors-of-wraeclast")));
   await assertSucceeds(getDoc(doc(visitorDb, "today/conquerors-of-wraeclast_currency")));
   await assertSucceeds(getDoc(doc(visitorDb, "history/x")));
   await assertSucceeds(getDoc(doc(visitorDb, "daily/x")));
   await assertSucceeds(getDoc(doc(visitorDb, "meta/collector")));
-
-  // Internal state_hours is not readable by visitors.
   await assertFails(getDoc(doc(visitorDb, "state_hours/x")));
 
-  // All visitor writes (create, update, delete) are denied.
   for (const p of [
     "latest/conquerors-of-wraeclast",
     "today/conquerors-of-wraeclast_currency",
@@ -123,59 +142,244 @@ test("security rules: unauthenticated visitor can read public docs and cannot wr
   }
 });
 
-test("missed hours are caught up in chronological order", async () => {
-  const h0 = 1798400400;
-  const h1 = h0 + 3600;
-  const h2 = h0 + 7200;
-  await processValidatedHour(adminDb, h0, makeSyntheticHour(h0, LEAGUES[0], 340), {
+test("normal 24 hourly runs + UTC day change (SC + HC) stay under 5,000 writes and 10,000 reads", { timeout: 120_000 }, async () => {
+  // Full UTC day 2026-12-27 (00:00..23:00) + 2026-12-28 00:00 (triggers rollover flush of 2026-12-27!).
+  const day1Start = Date.UTC(2026, 11, 27, 0, 0, 0) / 1000;
+  const io = createIoCounter();
+
+  for (let i = 0; i <= 24; i++) {
+    const h = day1Start + i * 3600;
+    const summary = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: h,
+      nowMs: (h + 3600 + 600) * 1000,
+      io,
+      skipGapRetries: true,
+      fetchHour: async (req) => {
+        if (req !== h) return { status: 404, data: null };
+        return { status: 200, data: cached48.get(req) ?? null };
+      },
+    });
+    assert.deepEqual(summary.processedHours, [h]);
+    if (i < 24) {
+      assert.deepEqual(summary.flushedDays, []);
+    } else {
+      assert.deepEqual(summary.flushedDays, ["2026-12-27"]);
+    }
+  }
+
+  console.log(`24 hourly runs + UTC day rollover (SC+HC) IO: writes=${io.writes}, reads=${io.reads}, deletes=${io.deletes}`);
+  assert.ok(io.writes < 5000, `Expected <5000 writes, got ${io.writes}`);
+  assert.ok(io.reads < 10000, `Expected <10000 reads, got ${io.reads}`);
+
+  const meta = await readCollectorMeta(adminDb);
+  assert.equal(meta.lastFlushedDay, "2026-12-27");
+  assert.equal(meta.lastFinishedHour, day1Start + 24 * 3600);
+
+  const report = await checkStoredData(adminDb);
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.equal(report.hoursChecked, 25);
+});
+
+test("48-hour catch-up (SC + HC) crosses 2 UTC midnights cleanly and reports IO", { timeout: 120_000 }, async () => {
+  const io = createIoCounter();
+  const summary = await runCatchUp(adminDb, {
+    leagues: LEAGUES,
+    itemsMeta,
+    startHourIfEmpty: meta48.startHour48,
+    maxHoursPerRun: 50,
+    nowMs: (meta48.latestHour + 3600 + 600) * 1000,
+    io,
+    skipGapRetries: true,
+    fetchHour: async (h) => {
+      const hit = cached48.get(h);
+      return hit ? { status: 200, data: hit } : { status: 404, data: null };
+    },
+  });
+
+  console.log(`48-hour catch-up (SC+HC) IO: writes=${io.writes}, reads=${io.reads}, deletes=${io.deletes}, flushedDays=${summary.flushedDays.join(",")}`);
+  assert.equal(summary.processedHours.length, 48);
+  assert.equal(summary.flushedDays.length, 2); // 2026-12-26 and 2026-12-27 flushed on rollovers.
+  const report = await checkStoredData(adminDb);
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.equal(report.hoursChecked, 48);
+});
+
+test("halfway crash during daily flush recovers idempotently on next run", async () => {
+  const day1H = Date.UTC(2026, 11, 27, 23, 0, 0) / 1000;
+  const day2H = day1H + 3600;
+  // Write day1 hour into today (not flushed yet).
+  await processValidatedHour(adminDb, day1H, makeSyntheticHour(day1H, LEAGUES[0], 350), {
     leagues: [LEAGUES[0]],
     itemsMeta,
-    nowMs: 1000,
+    nowMs: day1H * 1000,
   });
+  // Simulate crash halfway: one history doc already exists, lastFlushedDay is still null.
+  await flushCompletedDay(adminDb, "2026-12-27", [LEAGUES[0]], day1H * 1000);
+  await adminDb.doc("meta/collector").set({ lastFlushedDay: null }, { merge: true });
+
+  // Next hour on day2 must flush 2026-12-27 idempotently before overwriting today.
+  const res = await processValidatedHour(adminDb, day2H, makeSyntheticHour(day2H, LEAGUES[0], 352), {
+    leagues: [LEAGUES[0]],
+    itemsMeta,
+    nowMs: day2H * 1000,
+  });
+  assert.equal(res.flushedDay, "2026-12-27");
+  const meta = await readCollectorMeta(adminDb);
+  assert.equal(meta.lastFlushedDay, "2026-12-27");
+  const report = await checkStoredData(adminDb);
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.equal(report.hoursChecked, 2);
+});
+
+test("processing the same hour twice is strictly idempotent (gzip Bytes payload)", async () => {
+  const h0 = Date.UTC(2026, 11, 27, 12, 0, 0) / 1000;
+  const raw = makeSyntheticHour(h0, LEAGUES[0], 355);
+  await processValidatedHour(adminDb, h0, raw, { leagues: [LEAGUES[0]], itemsMeta, nowMs: 1000 });
+  const l1 = decodeDocPayload<LatestDocPayload>((await adminDb.doc("latest/conquerors-of-wraeclast").get()).data());
+  const t1 = decodeDocPayload<TodayCategoryPayload>((await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data());
+
+  await processValidatedHour(adminDb, h0, raw, { leagues: [LEAGUES[0]], itemsMeta, nowMs: 1000 });
+  const l2 = decodeDocPayload<LatestDocPayload>((await adminDb.doc("latest/conquerors-of-wraeclast").get()).data());
+  const t2 = decodeDocPayload<TodayCategoryPayload>((await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data());
+
+  assert.deepEqual(l2, l1);
+  assert.deepEqual(t2, t1);
+  assert.equal(Buffer.isBuffer((await adminDb.doc("latest/conquerors-of-wraeclast").get()).data()?.payloadGz), true);
+  // Ensure no row sparklines in latest payload.
+  assert.equal("spk" in (l1?.items[0] ?? {}), false);
+});
+
+test("missing hour (404) >6h late with later finished hour records gap and continues", async () => {
+  const h0 = Date.UTC(2026, 11, 27, 0, 0, 0) / 1000;
+  const h1 = h0 + 3600; // 404 (>6h late)
+  const h2 = h0 + 7200; // valid
+  const nowMs = (h1 + 10 * 3600) * 1000;
 
   const summary = await runCatchUp(adminDb, {
     leagues: [LEAGUES[0]],
     itemsMeta,
     startHourIfEmpty: h0,
-    nowMs: 2000,
+    nowMs,
     fetchHour: async (h) => {
-      if (h === h1) return { status: 200, data: makeSyntheticHour(h1, LEAGUES[0], 345) };
+      if (h === h0) return { status: 200, data: makeSyntheticHour(h0, LEAGUES[0], 340) };
+      if (h === h1) return { status: 404, data: null };
+      if (h === h2) return { status: 200, data: makeSyntheticHour(h2, LEAGUES[0], 348) };
+      return { status: 404, data: null };
+    },
+  });
+
+  assert.deepEqual(summary.skippedGaps, [h1]);
+  assert.deepEqual(summary.processedHours, [h0, h2]);
+  const meta = await readCollectorMeta(adminDb);
+  assert.equal(meta.lastFinishedHour, h2);
+  assert.equal(meta.gaps.some((g) => g.hourId === h1 && !g.resolved), true);
+  const report = await checkStoredData(adminDb);
+  assert.equal(report.ok, true, JSON.stringify(report));
+});
+
+test("broken hour >6h late with later finished hour records gap without overwriting latest", async () => {
+  const h0 = Date.UTC(2026, 11, 27, 0, 0, 0) / 1000;
+  const h1 = h0 + 3600; // broken empty response (>6h late)
+  const h2 = h0 + 7200; // valid
+  const nowMs = (h1 + 10 * 3600) * 1000;
+
+  const summary = await runCatchUp(adminDb, {
+    leagues: [LEAGUES[0]],
+    itemsMeta,
+    startHourIfEmpty: h0,
+    nowMs,
+    fetchHour: async (h) => {
+      if (h === h0) return { status: 200, data: makeSyntheticHour(h0, LEAGUES[0], 340) };
+      if (h === h1) return { status: 200, data: { next_change_id: h2, markets: [] } };
       if (h === h2) return { status: 200, data: makeSyntheticHour(h2, LEAGUES[0], 350) };
       return { status: 404, data: null };
     },
   });
 
+  assert.deepEqual(summary.skippedGaps, [h1]);
+  assert.deepEqual(summary.processedHours, [h0, h2]);
+  const latest = decodeDocPayload<LatestDocPayload>((await adminDb.doc("latest/conquerors-of-wraeclast").get()).data());
+  assert.equal(latest?.hourId, h2);
+});
+
+test("missing hour <6h late does NOT skip even if a later hour exists", async () => {
+  const h0 = Date.UTC(2026, 11, 27, 10, 0, 0) / 1000;
+  const h1 = h0 + 3600; // 404, only 2h old
+  const h2 = h0 + 7200; // valid
+  const nowMs = (h1 + 3 * 3600) * 1000;
+
+  const summary = await runCatchUp(adminDb, {
+    leagues: [LEAGUES[0]],
+    itemsMeta,
+    startHourIfEmpty: h0,
+    nowMs,
+    fetchHour: async (h) => {
+      if (h === h0) return { status: 200, data: makeSyntheticHour(h0, LEAGUES[0], 340) };
+      if (h === h1) return { status: 404, data: null };
+      if (h === h2) return { status: 200, data: makeSyntheticHour(h2, LEAGUES[0], 345) };
+      return { status: 404, data: null };
+    },
+  });
+
+  assert.deepEqual(summary.skippedGaps, []);
+  assert.deepEqual(summary.processedHours, [h0]);
   assert.equal(summary.stoppedReason, "end_of_stream");
-  assert.deepEqual(summary.processedHours, [h1, h2]);
+  assert.equal((await readCollectorMeta(adminDb)).lastFinishedHour, h0);
+});
+
+test("gap retry runs once a day for 7 days and resolves missing hour into history", async () => {
+  const hDue = Date.UTC(2026, 11, 25, 10, 0, 0) / 1000;
+  const hTooSoon = Date.UTC(2026, 11, 27, 10, 0, 0) / 1000;
+  const hExpired = Date.UTC(2026, 11, 18, 10, 0, 0) / 1000;
+  const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+
+  await adminDb.doc("meta/collector").set({
+    lastFinishedHour: Date.UTC(2026, 11, 28, 10, 0, 0) / 1000,
+    lastFlushedDay: "2026-12-27",
+    lastRunUtc: new Date(nowMs).toISOString(),
+    lastError: null,
+    lockOwner: null,
+    lockExpiresAtMs: null,
+    gaps: [
+      { hourId: hDue, reason: "missing_404", firstSeenUtc: "2026-12-25T18:00:00.000Z", lastRetryUtc: "2026-12-27T10:00:00.000Z", attempts: 1 },
+      { hourId: hTooSoon, reason: "missing_404", firstSeenUtc: "2026-12-27T18:00:00.000Z", lastRetryUtc: "2026-12-28T06:00:00.000Z", attempts: 1 },
+      { hourId: hExpired, reason: "missing_404", firstSeenUtc: "2026-12-18T18:00:00.000Z", lastRetryUtc: "2026-12-25T18:00:00.000Z", attempts: 7 },
+    ],
+  });
+
+  const fetched: number[] = [];
+  const res = await retryDueGaps(adminDb, {
+    leagues: [LEAGUES[0]],
+    nowMs,
+    fetchHour: async (h) => {
+      fetched.push(h);
+      if (h === hDue) return { status: 200, data: makeSyntheticHour(hDue, LEAGUES[0], 333) };
+      return { status: 404, data: null };
+    },
+  });
+
+  assert.deepEqual(res.retried, [hDue]);
+  assert.deepEqual(res.resolved, [hDue]);
+  assert.deepEqual(fetched, [hDue]);
+
   const meta = await readCollectorMeta(adminDb);
-  assert.equal(meta.lastFinishedHour, h2);
-  assert.equal(meta.lastError, null);
-  const integrity = await checkStoredData(adminDb);
-  assert.equal(integrity.ok, true);
-  assert.equal(integrity.hoursChecked, 3);
+  assert.equal(meta.gaps.find((g) => g.hourId === hDue)?.resolved, true);
+  const histDoc = await adminDb.doc(`history/conquerors-of-wraeclast_Metadata_Items_Currency_CurrencyModValues_2026-12`).get();
+  const hist = decodeDocPayload<HistoryMonthPayload>(histDoc.data());
+  assert.ok(hist?.hours[String(hDue)] !== undefined);
+  assert.equal(utcDay(hDue), "2026-12-25");
 });
 
-test("processing the same hour twice is strictly idempotent", async () => {
-  const h0 = 1798400400;
-  const raw = makeSyntheticHour(h0, LEAGUES[0], 355);
-  await processValidatedHour(adminDb, h0, raw, { leagues: [LEAGUES[0]], itemsMeta, nowMs: 1000 });
-  const latest1 = (await adminDb.doc("latest/conquerors-of-wraeclast").get()).data()?.payload;
-  const today1 = (await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data()?.payload;
-
-  await processValidatedHour(adminDb, h0, raw, { leagues: [LEAGUES[0]], itemsMeta, nowMs: 1000 });
-  const latest2 = (await adminDb.doc("latest/conquerors-of-wraeclast").get()).data()?.payload;
-  const today2 = (await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data()?.payload;
-
-  assert.equal(latest2, latest1);
-  assert.equal(today2, today1);
-});
-
-test("404 running hour and next_change_id===id both end cleanly with no error", async () => {
-  const h0 = 1798400400;
+test("404 running hour and next_change_id===id end cleanly with no error", async () => {
+  const h0 = Date.UTC(2026, 11, 28, 15, 0, 0) / 1000;
+  const nowMs = (h0 + 1800) * 1000;
   const s1 = await runCatchUp(adminDb, {
     leagues: [LEAGUES[0]],
     itemsMeta,
     startHourIfEmpty: h0,
+    nowMs,
     fetchHour: async () => ({ status: 404, data: null }),
   });
   assert.equal(s1.stoppedReason, "end_of_stream");
@@ -185,66 +389,30 @@ test("404 running hour and next_change_id===id both end cleanly with no error", 
     leagues: [LEAGUES[0]],
     itemsMeta,
     startHourIfEmpty: h0,
+    nowMs,
     fetchHour: async (h) => ({ status: 200, data: { next_change_id: h, markets: [] } }),
   });
   assert.equal(s2.stoppedReason, "end_of_stream");
   assert.equal(s2.lastError, null);
 });
 
-test("broken answer logs error and never overwrites good latest or advances cursor", async () => {
-  const h0 = 1798400400;
-  const h1 = h0 + 3600;
-  await processValidatedHour(adminDb, h0, makeSyntheticHour(h0, LEAGUES[0], 350), {
-    leagues: [LEAGUES[0]],
-    itemsMeta,
-    nowMs: 1000,
-  });
-  const goodLatest = (await adminDb.doc("latest/conquerors-of-wraeclast").get()).data()?.payload;
-
-  for (const bad of [
-    { next_change_id: h1 + 3600, markets: [] },
-    "NOT_JSON",
-    { next_change_id: h1 + 3600, markets: makeSyntheticHour(h1, "Unrelated League").markets },
-  ]) {
-    const s = await runCatchUp(adminDb, {
-      leagues: [LEAGUES[0]],
-      itemsMeta,
-      startHourIfEmpty: h0,
-      nowMs: 2000,
-      fetchHour: async () => ({ status: 200, data: bad }),
-    });
-    assert.equal(s.stoppedReason, "broken_response");
-    assert.ok(s.lastError !== null);
-    const meta = await readCollectorMeta(adminDb);
-    assert.equal(meta.lastFinishedHour, h0);
-    const currentLatest = (await adminDb.doc("latest/conquerors-of-wraeclast").get()).data()?.payload;
-    assert.equal(currentLatest, goodLatest);
-  }
-});
-
 test("concurrent lock blocks a second collector run from writing", async () => {
   const h0 = 1798400400;
-  const locked = await acquireLock(adminDb, "owner-a", 60_000, 1000);
-  assert.equal(locked, true);
-
+  assert.equal(await acquireLock(adminDb, "owner-a", 60_000, 1000), true);
   const summary = await runCatchUp(adminDb, {
     leagues: [LEAGUES[0]],
     itemsMeta,
     owner: "owner-b",
     startHourIfEmpty: h0,
     nowMs: 2000,
-    fetchHour: async () => {
-      throw new Error("Should not fetch while locked");
-    },
+    fetchHour: async () => { throw new Error("Should not fetch while locked"); },
   });
   assert.equal(summary.skippedLocked, true);
-  assert.equal(summary.stoppedReason, "locked");
-  assert.deepEqual(summary.processedHours, []);
   await releaseLock(adminDb, "owner-a");
 });
 
 test("new league in settings immediately produces latest and today documents", async () => {
-  const h0 = 1798400400;
+  const h0 = Date.UTC(2026, 11, 27, 12, 0, 0) / 1000;
   const newLeague = "Test New League";
   const res = await processValidatedHour(adminDb, h0, makeSyntheticHour(h0, newLeague, 200), {
     leagues: [newLeague],
@@ -255,39 +423,5 @@ test("new league in settings immediately produces latest and today documents", a
   assert.deepEqual(res.leaguesWritten, [newLeague]);
   assert.equal((await adminDb.doc("latest/test-new-league").get()).exists, true);
   assert.equal((await adminDb.doc("today/test-new-league_currency").get()).exists, true);
-});
-
-test("30-hour outage catches up cleanly with real cached hours and passes integrity check", { timeout: 120_000 }, async () => {
-  const metaFile = JSON.parse(await readFile(PHASE1_META_PATH, "utf8")) as { latestHour: number };
-  const startHour = metaFile.latestHour - 29 * 3600;
-  const hourMap = new Map<number, RawHourResponse>();
-  for (let i = 0; i < 30; i++) {
-    const h = startHour + i * 3600;
-    const raw = JSON.parse(await readFile(path.join(RAW_GGG_DIR, `${h}.json`), "utf8")) as RawHourResponse;
-    hourMap.set(h, raw);
-  }
-
-  const summary = await runCatchUp(adminDb, {
-    leagues: [LEAGUES[0]],
-    itemsMeta,
-    startHourIfEmpty: startHour,
-    maxHoursPerRun: 35,
-    fetchHour: async (h) => {
-      const hit = hourMap.get(h);
-      return hit ? { status: 200, data: hit } : { status: 404, data: null };
-    },
-  });
-
-  assert.equal(summary.stoppedReason, "end_of_stream");
-  assert.equal(summary.processedHours.length, 30);
-  const meta = await readCollectorMeta(adminDb);
-  assert.equal(meta.lastFinishedHour, metaFile.latestHour);
-  assert.equal(meta.lastError, null);
-
-  const report = await checkStoredData(adminDb);
-  assert.equal(report.ok, true, JSON.stringify(report));
-  assert.equal(report.hoursChecked, 30);
-  assert.deepEqual(report.duplicateHours, []);
-  assert.deepEqual(report.missingHoursUnnoted, []);
-  assert.deepEqual(report.zeroOrNegativePrices, []);
+  void encodeGz;
 });

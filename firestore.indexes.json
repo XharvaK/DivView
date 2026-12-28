@@ -1,6 +1,11 @@
 {
   "indexes": [],
   "fieldOverrides": [
+    { "collectionGroup": "latest", "fieldPath": "payloadGz", "indexes": [] },
+    { "collectionGroup": "today", "fieldPath": "payloadGz", "indexes": [] },
+    { "collectionGroup": "history", "fieldPath": "payloadGz", "indexes": [] },
+    { "collectionGroup": "daily", "fieldPath": "payloadGz", "indexes": [] },
+    { "collectionGroup": "state_hours", "fieldPath": "payloadGz", "indexes": [] },
     { "collectionGroup": "latest", "fieldPath": "payload", "indexes": [] },
     { "collectionGroup": "today", "fieldPath": "payload", "indexes": [] },
     { "collectionGroup": "history", "fieldPath": "payload", "indexes": [] },

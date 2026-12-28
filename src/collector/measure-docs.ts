@@ -8,6 +8,7 @@ import {
   buildHourTupleForItem,
   buildLatestPayload,
   classifyCategory,
+  encodeGz,
   filterLeagueMarkets,
   utcDay,
   type DailyItemPayload,
@@ -21,7 +22,7 @@ import { encodeStateMarkets, keepDirectMarketsOnly } from "./store.ts";
 function sz(obj: unknown): { raw: number; gz: number } {
   const s = typeof obj === "string" ? obj : JSON.stringify(obj);
   const buf = Buffer.from(s, "utf8");
-  return { raw: buf.length, gz: gzipSync(buf).length };
+  return { raw: buf.length, gz: encodeGz(obj).length };
 }
 
 const meta = JSON.parse(await readFile(PHASE1_META_PATH, "utf8")) as { startHour48: number; latestHour: number };
@@ -36,15 +37,13 @@ for (let h = meta.startHour48; h <= meta.latestHour; h += 3600) {
 for (const league of LEAGUES) {
   const series = computeLeagueSeries(rawHours, league, getTrustThresholds(league));
   const latest = series[series.length - 1]!;
-  const latestPayload = buildLatestPayload(series);
+  const latestPayload = buildLatestPayload(series, itemsMeta);
   const latestSz = sz(latestPayload);
 
-  // Measure state_hours doc for latest hour (compact tuples)
   const stateMarkets = keepDirectMarketsOnly(filterLeagueMarkets(rawHours[rawHours.length - 1]!.markets, league));
   const stateTuples = encodeStateMarkets(stateMarkets);
   const stateSz = sz(stateTuples);
 
-  // Measure today/{league}_{category} for a full 24h day (last 24 hours)
   const day = utcDay(latest.hourId);
   const daySnaps = series.filter((s) => utcDay(s.hourId) === day);
   const byCat = new Map<ItemCategory, TodayCategoryPayload>();
@@ -62,28 +61,18 @@ for (const league of LEAGUES) {
     }
   }
 
-  // Measure history/{league}_{item}_{month} across 48h and extrapolate linearly to 720h (30 days)
   const sampleItemId = "Metadata/Items/Currency/CurrencyFractureRare";
-  const hist48: HistoryMonthPayload = {
-    month: "2026-12",
-    league,
-    itemId: sampleItemId,
-    hours: {},
-  };
+  const hist48: HistoryMonthPayload = { month: "2026-12", league, itemId: sampleItemId, hours: {} };
   for (const s of series) {
     const t = buildHourTupleForItem(s, sampleItemId);
     if (t) hist48.hours[String(s.hourId)] = t;
   }
   const hist48Sz = sz(hist48);
-  const hoursFilled = Object.keys(hist48.hours).length;
-  const est720Raw = hoursFilled > 0 ? Math.round((hist48Sz.raw / hoursFilled) * 720) : 0;
-  // Build real 720h copy repeating entries for exact gzip measurement!
   const hist720: HistoryMonthPayload = { month: "2026-12", league, itemId: sampleItemId, hours: {} };
   const sampleTuple = Object.values(hist48.hours)[0] ?? [1000, 100, 100, 2, 0, 0];
   for (let i = 0; i < 720; i++) hist720.hours[String(meta.startHour48 + i * 3600)] = sampleTuple;
   const hist720Sz = sz(hist720);
 
-  // Measure daily/{league}_{item} for 120 days (full league length)
   const daily120: DailyItemPayload = { league, itemId: sampleItemId, days: {} };
   for (let i = 0; i < 120; i++) {
     const d = new Date((meta.startHour48 + i * 86400) * 1000).toISOString().slice(0, 10);
@@ -91,19 +80,21 @@ for (const league of LEAGUES) {
   }
   const dailySz = sz(daily120);
 
-  console.log(`\n=== Real doc sizes: ${league} ===`);
-  console.log(`  latest/{slug}:          ${latestSz.raw.toLocaleString()} B raw, ${latestSz.gz.toLocaleString()} B gzip (${latestPayload.items.length} items, 48h anchor / 24h item spark)`);
-  console.log(`  state_hours (1h):       ${stateSz.raw.toLocaleString()} B raw, ${stateSz.gz.toLocaleString()} B gzip (${stateTuples.length} traded direct tuples)`);
-  console.log(`  today/{cat} (${daySnaps.length}h on ${day}):`);
+  console.log(`\n=== Real doc sizes (gzip Bytes, no row sparklines): ${league} ===`);
+  console.log(`  latest/{slug}:          ${latestSz.raw.toLocaleString()} B raw -> ${latestSz.gz.toLocaleString()} B payloadGz (${latestPayload.items.length} items)`);
+  console.log(`  state_hours (1h):       ${stateSz.raw.toLocaleString()} B raw -> ${stateSz.gz.toLocaleString()} B payloadGz (${stateTuples.length} tuples)`);
   let totalTodayRaw = 0, totalTodayGz = 0;
   for (const [cat, p] of byCat) {
     const s = sz(p);
     totalTodayRaw += s.raw;
     totalTodayGz += s.gz;
-    console.log(`    ${cat.padEnd(11)} ${String(Object.keys(p.items).length).padStart(3)} items -> ${s.raw.toLocaleString()} B raw, ${s.gz.toLocaleString()} B gzip`);
+    console.log(`    today/${cat.padEnd(10)} ${String(Object.keys(p.items).length).padStart(3)} items -> ${s.raw.toLocaleString()} B raw -> ${s.gz.toLocaleString()} B payloadGz`);
   }
-  console.log(`    TOTAL today:          ${totalTodayRaw.toLocaleString()} B raw, ${totalTodayGz.toLocaleString()} B gzip`);
-  console.log(`  history (48h actual):   ${hist48Sz.raw.toLocaleString()} B raw, ${hist48Sz.gz.toLocaleString()} B gzip (${hoursFilled}h)`);
-  console.log(`  history (720h / 1 mo):  ${hist720Sz.raw.toLocaleString()} B raw (~${est720Raw.toLocaleString()} scaled), ${hist720Sz.gz.toLocaleString()} B gzip`);
-  console.log(`  daily (120 days):       ${dailySz.raw.toLocaleString()} B raw, ${dailySz.gz.toLocaleString()} B gzip`);
+  console.log(`    TOTAL today (${daySnaps.length}h):    ${totalTodayRaw.toLocaleString()} B raw -> ${totalTodayGz.toLocaleString()} B payloadGz`);
+  console.log(`  history (48h actual):   ${hist48Sz.raw.toLocaleString()} B raw -> ${hist48Sz.gz.toLocaleString()} B payloadGz`);
+  console.log(`  history (720h / 1 mo):  ${hist720Sz.raw.toLocaleString()} B raw -> ${hist720Sz.gz.toLocaleString()} B payloadGz`);
+  console.log(`  daily (120 days):       ${dailySz.raw.toLocaleString()} B raw -> ${dailySz.gz.toLocaleString()} B payloadGz`);
+  // Reference: check base64 size over Firestore REST JSON (4/3 of gzip bytes)
+  console.log(`  REST base64 latest:     ${Math.ceil(latestSz.gz * 4 / 3).toLocaleString()} B (plus ~120 B envelope)`);
+  void gzipSync;
 }

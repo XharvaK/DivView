@@ -1,58 +1,107 @@
-# GitHub Action Setup — Spark Plan (Keyless WIF)
+# GitHub Action & Google Cloud Setup — Cloud Shell (bash)
 
-This collector runs on the **Firebase Spark (free, no card)** plan using **Workload Identity Federation (WIF)**. No JSON service account key is stored in the repository or in GitHub Secrets.
+Checked against official Google Cloud and GitHub documentation on **2026-12-28**:
+- Workload Identity Federation with GitHub Actions: https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines
+- Required APIs (`iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, `cloudresourcemanager.googleapis.com`): https://github.com/google-github-actions/auth#setup
+- Least-privilege Firestore role (`roles/datastore.user`): https://cloud.google.com/firestore/docs/security/iam
+- Least-privilege Hosting role (`roles/firebasehosting.admin`): https://firebase.google.com/docs/projects/iam/roles-predefined-product#hosting
+- GitHub 60-day schedule disable rule: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows
 
-## 1. Create the least-privilege service account and WIF pool (run locally once, after you create your Firebase project)
+Runs completely on the **Firebase Spark (free, no card)** plan using keyless OIDC Workload Identity Federation. No JSON service account key is created or stored anywhere.
 
-Replace `PROJECT_ID`, `PROJECT_NUMBER`, and `OWNER/REPO` with your own values.
+## 1. Run once in Google Cloud Shell (bash)
 
-```powershell
-$PROJECT_ID = "your-firebase-project-id"
-$PROJECT_NUMBER = (gcloud projects describe $PROJECT_ID --format="value(projectNumber)")
-$REPO = "XharvaK/DivView"
-$POOL = "github-pool"
-$PROVIDER = "github-provider"
-$SA = "divview-collector"
+Open [Google Cloud Shell](https://shell.cloud.google.com/) in your browser, set `PROJECT_ID` to your Firebase project ID, and run:
 
-gcloud iam service-accounts create $SA --project=$PROJECT_ID --display-name="DivView Hourly Collector"
+```bash
+PROJECT_ID="your-firebase-project-id"
+REPO="XharvaK/DivView"
+POOL="github-pool"
+PROVIDER="github-provider"
+COLLECTOR_SA="divview-collector"
+DEPLOYER_SA="divview-deployer"
 
-# Least-privilege Firestore read/write role (no owner, no admin, no storage/hosting deploy rights).
-gcloud projects add-iam-policy-binding $PROJECT_ID `
-  --member="serviceAccount:$SA@$PROJECT_ID.iam.gserviceaccount.com" `
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+
+# 1. Switch on required APIs first
+gcloud services enable \
+  iam.googleapis.com \
+  iamcredentials.googleapis.com \
+  sts.googleapis.com \
+  cloudresourcemanager.googleapis.com \
+  firestore.googleapis.com \
+  firebasehosting.googleapis.com \
+  --project="$PROJECT_ID"
+
+# 2. Create Workload Identity Pool and GitHub OIDC Provider (restricted to repo + main branch)
+gcloud iam workload-identity-pools create "$POOL" \
+  --project="$PROJECT_ID" \
+  --location="global" \
+  --display-name="GitHub Actions Pool"
+
+gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" \
+  --project="$PROJECT_ID" \
+  --location="global" \
+  --workload-identity-pool="$POOL" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository=='${REPO}' && assertion.ref=='refs/heads/main'"
+
+# 3. Hourly collector SA: Firestore read/write ONLY (roles/datastore.user)
+gcloud iam service-accounts create "$COLLECTOR_SA" \
+  --project="$PROJECT_ID" \
+  --display-name="DivView Hourly Collector"
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${COLLECTOR_SA}@${PROJECT_ID}.iam.gserviceaccount.com" \
   --role="roles/datastore.user"
 
-gcloud iam workload-identity-pools create $POOL `
-  --project=$PROJECT_ID --location="global" --display-name="GitHub Actions Pool"
+gcloud iam service-accounts add-iam-policy-binding "${COLLECTOR_SA}@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --project="$PROJECT_ID" \
+  --role="roles/iam.workloadIdentityUser" \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${REPO}"
 
-gcloud iam workload-identity-pools providers create-oidc $PROVIDER `
-  --project=$PROJECT_ID --location="global" `
-  --workload-identity-pool=$POOL `
-  --issuer-uri="https://token.actions.githubusercontent.com" `
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" `
-  --attribute-condition="assertion.repository=='$REPO' && assertion.ref=='refs/heads/main'"
+# 4. Separate Hosting deployer SA: Firebase Hosting ONLY (roles/firebasehosting.admin)
+gcloud iam service-accounts create "$DEPLOYER_SA" \
+  --project="$PROJECT_ID" \
+  --display-name="DivView Hosting Deployer"
 
-gcloud iam service-accounts add-iam-policy-binding "$SA@$PROJECT_ID.iam.gserviceaccount.com" `
-  --project=$PROJECT_ID `
-  --role="roles/iam.workloadIdentityUser" `
-  --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$POOL/attribute.repository/$REPO"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${DEPLOYER_SA}@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --role="roles/firebasehosting.admin"
+
+gcloud iam service-accounts add-iam-policy-binding "${DEPLOYER_SA}@${PROJECT_ID}.iam.gserviceaccount.com" \
+  --project="$PROJECT_ID" \
+  --role="roles/iam.workloadIdentityUser" \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${REPO}"
+
+# Print exact values to paste into GitHub Secrets
+echo "FIREBASE_PROJECT_ID=${PROJECT_ID}"
+echo "GCP_WORKLOAD_IDENTITY_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/providers/${PROVIDER}"
+echo "GCP_COLLECTOR_SA=${COLLECTOR_SA}@${PROJECT_ID}.iam.gserviceaccount.com"
+echo "GCP_HOSTING_DEPLOYER_SA=${DEPLOYER_SA}@${PROJECT_ID}.iam.gserviceaccount.com"
 ```
 
-## 2. Add 3 GitHub Actions Secrets (in GitHub -> Settings -> Secrets and variables -> Actions)
+*(Note: verify `GCP_SERVICE_ACCOUNT` in `.github/workflows/collect.yml` matches `GCP_COLLECTOR_SA` or add both names — `.github/workflows/collect.yml` uses `GCP_COLLECTOR_SA`.)*
 
-- `FIREBASE_PROJECT_ID`: your Firebase project ID
-- `GCP_SERVICE_ACCOUNT`: `divview-collector@<PROJECT_ID>.iam.gserviceaccount.com`
-- `GCP_WORKLOAD_IDENTITY_PROVIDER`: `projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-pool/providers/github-provider`
+## 2. Add 4 GitHub Actions Secrets (Settings -> Secrets and variables -> Actions)
 
-None of these three values is a private key. Do not put any JSON key file in the repo or in Secrets.
+- `FIREBASE_PROJECT_ID`
+- `GCP_WORKLOAD_IDENTITY_PROVIDER`
+- `GCP_COLLECTOR_SA` (Firestore read/write only; used by `collect.yml` and read step of `monthly-archive.yml`)
+- `GCP_HOSTING_DEPLOYER_SA` (`roles/firebasehosting.admin` only; used by `monthly-archive.yml` to publish closed months and app builds)
 
-## 3. Schedule, Concurrency, and the 60-day Public Repo Disable
+## 3. Who does what (least privilege)
 
-- The workflow runs at minutes `12` and `42` past each hour (`12,42 * * * *`) to avoid minute-0 congestion on GitHub Actions. The second run exits immediately when no new hour is finished.
-- Two layers prevent concurrent writes: GitHub Actions `concurrency: { group: divview-collector, cancel-in-progress: false }` AND a Firestore transaction lease lock on `meta/collector` (`lockOwner` / `lockExpiresAtMs`).
-- **60-day inactivity rule:** GitHub disables scheduled workflows in public repositories after 60 consecutive days without repository activity ([GitHub Docs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)).
-  - **Prevention:** Exporting closed monthly history (`history/*.json`) to the repo once a month resets the 60-day timer naturally with real commits.
-  - **Detection:** GitHub emails the repo owner before disabling a workflow, AND the DivView web page automatically shows a late banner whenever `latest.hourId` is older than 3 hours.
+| Workflow | Schedule | GitHub token | GCP Service Account | Role |
+|---|---|---|---|---|
+| `.github/workflows/collect.yml` | `12,42 * * * *` | `contents: read`, `id-token: write` | `divview-collector` | `roles/datastore.user` |
+| `.github/workflows/monthly-archive.yml` | `15 3 2 * *` (2nd of month, 03:15 UTC) | `contents: write`, `id-token: write` | `divview-collector` (read closed month), then `divview-deployer` (publish Hosting) | `roles/datastore.user`, then `roles/firebasehosting.admin` |
 
-## 4. Switching to Blaze / Cloud Scheduler Later
+## 4. 60-day public repo protection
 
-The collector (`src/collector/run-collector.ts`) is a plain CLI program. Moving to Blaze later only replaces `.github/workflows/collect.yml` with a thin Cloud Scheduler / scheduled Function trigger calling `runCatchUp(...)`.
+GitHub disables scheduled workflows in public repositories after 60 consecutive days without repository activity.
+
+- **Automated prevention:** `monthly-archive.yml` commits the closed previous month into `public/history/` once a month (every ~30 days), which is genuine repository activity and keeps the 60-day timer reset.
+- **Note on GitHub branch protection:** If you later enable branch protection on `main`, either allow the workflow token to bypass for `public/history/` or switch to pushing a manual commit every <60 days.
+- **Manual fallback & detection:** GitHub emails the repo owner before disabling a scheduled workflow. Re-enable under **Actions -> workflow -> Enable workflow**. The site also shows a warning automatically whenever prices are older than 3 hours.
