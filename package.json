@@ -8,6 +8,7 @@
     "items:refresh": "node src/collector/items.ts",
     "phase1:fetch": "node src/collector/fetch-phase1.ts",
     "phase1:analyze": "node src/collector/analyze-phase1.ts",
+    "phase2:export": "node src/collector/export-phase2-data.ts",
     "probe:lag": "node src/collector/probe-lag.ts"
   },
   "devDependencies": {

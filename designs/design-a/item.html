@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DivView — Item Ledger (Assayer's Ledger)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #111316;
+      --surface: #181B20;
+      --surface-alt: #1E2229;
+      --border: #2A3039;
+      --border-strong: #3B434F;
+      --ink: #EAE6DD;
+      --ink-muted: #9FA5AE;
+      --ink-soft: #7E8692;
+      --accent: #C89B54;
+      --accent-ink: #111316;
+      --cmp-2: #6DA8C9;
+      --cmp-3: #83B891;
+      --up: #66B98D;
+      --down: #D97E73;
+      --thin-bg: #23221D;
+      --thin-ink: #DFC390;
+      --gap-bg: #231D1E;
+      --gap-ink: #E09F97;
+      --font-display: "Newsreader", Georgia, serif;
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    }
+    html[data-theme="light"] {
+      --bg: #F1F2F0;
+      --surface: #FFFFFF;
+      --surface-alt: #F6F7F5;
+      --border: #D2D6DC;
+      --border-strong: #AEB5BF;
+      --ink: #181A1E;
+      --ink-muted: #4D5560;
+      --ink-soft: #636B77;
+      --accent: #8C6223;
+      --accent-ink: #FFFFFF;
+      --cmp-2: #246890;
+      --cmp-3: #286E48;
+      --up: #1C6B42;
+      --down: #A3362B;
+      --thin-bg: #F4EFE4;
+      --thin-ink: #6D4F19;
+      --gap-bg: #F7EAE8;
+      --gap-ink: #842D23;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--bg); color: var(--ink);
+      font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+      overflow-x: hidden;
+    }
+    a { color: inherit; text-decoration: none; }
+    button, select { font-family: inherit; color: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .container { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+    .masthead { border-bottom: 1px solid var(--border); }
+    .masthead-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 14px 0; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand svg { width: 24px; height: 24px; }
+    .brand-name { font-family: var(--font-display); font-size: 22px; font-weight: 500; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn, .select-box {
+      border: 1px solid var(--border); background: var(--surface);
+      padding: 6px 10px; font-size: 12px; cursor: pointer;
+    }
+    .btn[aria-pressed="true"] {
+      background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600;
+    }
+    .seg { display: inline-flex; border: 1px solid var(--border); background: var(--surface); }
+    .seg button { border: 0; background: transparent; padding: 6px 10px; font-size: 12px; font-family: var(--font-mono); color: var(--ink-muted); cursor: pointer; }
+    .seg button + button { border-left: 1px solid var(--border); }
+    .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
+    .crumb { padding: 12px 0 0; font-size: 12px; color: var(--ink-muted); }
+    .crumb a:hover { color: var(--accent); text-decoration: underline; }
+
+    .item-head {
+      display: flex; justify-content: space-between; align-items: flex-end;
+      gap: 16px; padding: 14px 0 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .item-title {
+      font-family: var(--font-display); font-size: 38px; font-weight: 500;
+      margin: 0; line-height: 1.05; letter-spacing: -0.02em;
+    }
+    .item-price-block { text-align: right; }
+    .item-price-big {
+      font-family: var(--font-display); font-size: 40px; font-weight: 500;
+      line-height: 1; font-variant-numeric: tabular-nums;
+    }
+    .badge {
+      display: inline-block; font-family: var(--font-mono); font-size: 10px;
+      letter-spacing: 0.05em; text-transform: uppercase; padding: 2px 7px;
+      border: 1px solid var(--border-strong); margin-left: 8px; vertical-align: middle;
+    }
+    .badge.solid { color: var(--up); }
+    .badge.thin { color: var(--thin-ink); background: var(--thin-bg); }
+    .badge.gap { color: var(--gap-ink); background: var(--gap-bg); }
+
+    .layout {
+      display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; margin-top: 20px;
+    }
+    .panel { border: 1px solid var(--border); background: var(--surface); min-width: 0; }
+    .chart-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border);
+      background: var(--surface-alt); flex-wrap: wrap;
+    }
+    .chart-wrap { position: relative; padding: 14px 14px 10px; overflow: hidden; }
+    .chart-svg { width: 100%; max-width: 100%; height: auto; aspect-ratio: 760 / 320; display: block; cursor: crosshair; }
+    .tooltip {
+      position: absolute; top: 18px; left: 66px; pointer-events: none;
+      background: var(--bg); border: 1px solid var(--border-strong);
+      padding: 6px 10px; font-family: var(--font-mono); font-size: 11px;
+      display: none; line-height: 1.45;
+    }
+    .tooltip.visible { display: block; }
+    .legend-row {
+      display: flex; gap: 16px; padding: 8px 14px 12px; font-family: var(--font-mono);
+      font-size: 11px; color: var(--ink-muted); flex-wrap: wrap; border-top: 1px solid var(--border);
+    }
+    .swatch { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 6px; }
+
+    .facts-head {
+      padding: 10px 14px; border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 11px; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--ink-muted); background: var(--surface-alt);
+    }
+    .fact-row {
+      display: flex; justify-content: space-between; gap: 10px;
+      padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px;
+    }
+    .fact-row:last-child { border-bottom: 0; }
+    .fact-label { color: var(--ink-muted); }
+    .fact-val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+
+    .compare-box { padding: 12px 14px; border-top: 1px solid var(--border); }
+    .compare-item {
+      display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; cursor: pointer;
+    }
+    .gap-callout {
+      margin-top: 14px; padding: 10px 14px; border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--gap-ink); background: var(--gap-bg); color: var(--gap-ink);
+      font-size: 12px; display: none;
+    }
+    .gap-callout.visible { display: block; }
+
+    footer {
+      margin-top: 32px; padding: 18px 0 32px; border-top: 1px solid var(--border);
+      font-size: 12px; color: var(--ink-muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+
+    @media (max-width: 880px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 600px) {
+      .container { padding: 0 12px; }
+      .controls { width: 100%; }
+      .select-box { max-width: 100%; min-width: 0; flex: 1 1 160px; }
+      .item-title { font-size: 26px; }
+      .item-price-block { text-align: left; }
+      .item-price-big { font-size: 28px; }
+      .chart-wrap { padding: 10px 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="brand" href="index.html">
+        <svg viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="20" height="20" transform="rotate(45 14 14)" stroke="var(--accent)" stroke-width="1.6" />
+          <rect x="8.5" y="8.5" width="11" height="11" transform="rotate(45 14 14)" stroke="var(--ink)" stroke-width="1.2" />
+          <line x1="2" y1="14" x2="26" y2="14" stroke="var(--accent)" stroke-width="1.2" />
+          <circle cx="14" cy="14" r="2.2" fill="var(--accent)" />
+        </svg>
+        <span class="brand-name">DivView</span>
+      </a>
+      <div class="controls">
+        <select id="itemSelect" class="select-box" aria-label="Select item"></select>
+        <div class="seg" role="group" aria-label="Price unit">
+          <button type="button" data-unit="ex" aria-pressed="true">Ex</button>
+          <button type="button" data-unit="div" aria-pressed="false">Div</button>
+          <button type="button" data-unit="chaos" aria-pressed="false">Chaos</button>
+        </div>
+        <button type="button" class="btn" id="themeToggle">Light</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="crumb"><a href="index.html">&larr; Currency ledger</a> / <span id="crumbName">—</span></div>
+
+    <div class="item-head">
+      <div>
+        <h1 class="item-title"><span id="itemTitle">—</span><span class="badge" id="trustBadge">—</span></h1>
+        <div class="num" style="font-size:12px;color:var(--ink-muted);margin-top:6px;" id="itemSub">48-hour hourly average · 24h anchor</div>
+      </div>
+      <div class="item-price-block">
+        <div class="item-price-big" id="itemPrice">—</div>
+        <div class="num" style="font-size:12px;color:var(--ink-muted);margin-top:4px;" id="itemPriceSub">—</div>
+      </div>
+    </div>
+
+    <div class="gap-callout" id="gapCallout"></div>
+
+    <div class="layout">
+      <div class="panel">
+        <div class="chart-bar">
+          <div class="seg" role="group" aria-label="Scale">
+            <button type="button" data-scale="linear" aria-pressed="true">Linear</button>
+            <button type="button" data-scale="log" aria-pressed="false">Log</button>
+          </div>
+          <div class="controls">
+            <button type="button" class="btn" id="bandToggle" aria-pressed="false">Extremes band</button>
+            <div class="seg" role="group" aria-label="Time range">
+              <button type="button" data-range="24" aria-pressed="false">24h</button>
+              <button type="button" data-range="48" aria-pressed="true">48h</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <svg class="chart-svg" id="mainChart" viewBox="0 0 760 320" aria-label="Hourly price and volume chart"></svg>
+          <div class="tooltip" id="tooltip"></div>
+        </div>
+        <div class="legend-row" id="legendRow"></div>
+      </div>
+
+      <aside class="panel">
+        <div class="facts-head">Plain-word facts</div>
+        <div id="factsBody"></div>
+        <div class="facts-head" style="border-top:1px solid var(--border);">Compare (% from start, max 3)</div>
+        <div class="compare-box" id="compareBox"></div>
+      </aside>
+    </div>
+
+    <footer>
+      <div>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</div>
+      <div>No synthetic candles: hourly line + volume bars; gaps stay blank.</div>
+    </footer>
+  </main>
+
+  <script src="../real-data.js"></script>
+  <script>
+    (function () {
+      const D = window.DIVVIEW_DATA;
+      const params = new URLSearchParams(location.search);
+      const initialSlug = params.get("item") || "fracturing-orb";
+      const items = D.featuredItems;
+      const state = {
+        slug: items.some((x) => x.slug === initialSlug) ? initialSlug : items[0].slug,
+        unit: "ex",
+        scale: "linear",
+        range: 48,
+        showBand: false,
+        compare: [],
+        theme: params.get("theme") === "light" ? "light" : "dark",
+      };
+
+      const html = document.documentElement;
+      html.setAttribute("data-theme", state.theme);
+      document.getElementById("themeToggle").textContent = state.theme === "dark" ? "Light" : "Dark";
+
+      const sel = document.getElementById("itemSelect");
+      sel.innerHTML = items.map((it) => `<option value="${it.slug}" ${it.slug === state.slug ? "selected" : ""}>${it.name}</option>`).join("");
+      sel.addEventListener("change", () => {
+        state.slug = sel.value;
+        state.compare = state.compare.filter((s) => s !== state.slug);
+        render();
+      });
+
+      function pad2(n) { return String(n).padStart(2, "0"); }
+      function fmtTime(sec) {
+        const d = new Date(sec * 1000);
+        return pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + " " + pad2(d.getHours()) + ":00";
+      }
+      function fmtPrice(v) {
+        if (v == null || !Number.isFinite(v)) return "—";
+        const a = Math.abs(v);
+        if (a >= 1000) return Math.round(v).toLocaleString("en-US");
+        if (a >= 10) return v.toFixed(1);
+        if (a >= 1) return v.toFixed(2);
+        return v.toFixed(4);
+      }
+      function valKey() {
+        return state.unit === "div" ? "priceDiv" : state.unit === "chaos" ? "priceChaos" : "priceEx";
+      }
+      function minKey() { return state.unit === "div" ? "minDiv" : state.unit === "chaos" ? "minChaos" : "minEx"; }
+      function maxKey() { return state.unit === "div" ? "maxDiv" : state.unit === "chaos" ? "maxChaos" : "maxEx"; }
+      function unitLabel() { return state.unit === "div" ? "Div" : state.unit === "chaos" ? "C" : "Ex"; }
+
+      function renderCompare() {
+        const colors = ["var(--accent)", "var(--cmp-2)", "var(--cmp-3)"];
+        const box = document.getElementById("compareBox");
+        box.innerHTML = items.filter((x) => x.slug !== state.slug).map((it) => {
+          const checked = state.compare.includes(it.slug);
+          const disabled = !checked && state.compare.length >= 2;
+          return `<label class="compare-item">
+            <input type="checkbox" data-cmp="${it.slug}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
+            <span>${it.name}</span>
+          </label>`;
+        }).join("");
+        box.querySelectorAll("input[data-cmp]").forEach((inp) => {
+          inp.addEventListener("change", () => {
+            const s = inp.dataset.cmp;
+            if (inp.checked && state.compare.length < 2) state.compare.push(s);
+            else state.compare = state.compare.filter((x) => x !== s);
+            render();
+          });
+        });
+      }
+
+      function render() {
+        const item = items.find((x) => x.slug === state.slug);
+        document.title = item.name + " — DivView (Assayer's Ledger)";
+        document.getElementById("crumbName").textContent = item.name;
+        document.getElementById("itemTitle").textContent = item.name;
+
+        const slice = item.series.slice(-state.range);
+        const latest = slice[slice.length - 1];
+        const lastTraded = [...slice].reverse().find((p) => !p.isGap);
+        const k = valKey();
+        const u = unitLabel();
+
+        const badge = document.getElementById("trustBadge");
+        const callout = document.getElementById("gapCallout");
+        if (latest.isGap) {
+          badge.textContent = "Gap";
+          badge.className = "badge gap";
+          const age = lastTraded ? Math.round((latest.hourId - lastTraded.hourId) / 3600) : null;
+          document.getElementById("itemPrice").textContent = lastTraded ? fmtPrice(lastTraded[k]) + " " + u : "No price";
+          document.getElementById("itemPriceSub").textContent = age != null ? "Last known " + age + "h ago (gap in latest hour)" : "No trade in range";
+          callout.textContent = "No trade in the latest hour on its 24h anchor (" + (latest.sourceAnchor || "—") + "). Price is shown as a gap in the chart rather than jumping to another market" + (latest.altCount ? " (" + latest.altCount + " thinner alt market traded)." : ".");
+          callout.classList.add("visible");
+        } else {
+          badge.textContent = latest.trust === "solid" ? "Solid" : "Thin";
+          badge.className = "badge " + latest.trust;
+          document.getElementById("itemPrice").textContent = fmtPrice(latest[k]) + " " + u;
+          document.getElementById("itemPriceSub").textContent =
+            "Latest hour " + fmtTime(latest.hourId) + " · vol " + fmtPrice(latest.volDiv) + " Div";
+          callout.classList.remove("visible");
+        }
+
+        const comparing = state.compare.length > 0;
+        const validVals = slice.map((p) => p[k]).filter((v) => v != null && v > 0);
+        const minV = validVals.length ? Math.min(...validVals) : 0;
+        const maxV = validVals.length ? Math.max(...validVals) : 0;
+        const gapHrs = slice.filter((p) => p.isGap).length;
+        const shifts = slice.filter((p) => p.anchorChanged);
+
+        document.getElementById("factsBody").innerHTML = [
+          ["Latest status", latest.isGap ? "Gap (no trade)" : latest.trust === "solid" ? "Solid (>=25 Div/h)" : "Thin (<25 Div/h)"],
+          ["24h anchor", (latest.sourceAnchor || "—").toUpperCase()],
+          ["Anchor shifts", shifts.length + " in " + state.range + "h"],
+          [state.range + "h low", validVals.length ? fmtPrice(minV) + " " + u : "—"],
+          [state.range + "h high", validVals.length ? fmtPrice(maxV) + " " + u : "—"],
+          ["Gap hours", gapHrs + " / " + slice.length],
+          ["1h units traded", latest.isGap ? "0" : latest.units.toLocaleString("en-US")],
+          ["1h volume (Div)", latest.isGap ? "0" : fmtPrice(latest.volDiv) + " Div"],
+        ].map(([l, v]) => `<div class="fact-row"><span class="fact-label">${l}</span><span class="fact-val">${v}</span></div>`).join("");
+
+        renderCompare();
+        drawChart(item, slice, comparing);
+      }
+
+      function drawChart(primaryItem, slice, comparing) {
+        const svg = document.getElementById("mainChart");
+        const W = 760, H = 320;
+        const padL = 62, padR = 14, padT = 16, padB = 26;
+        const priceH = 196;
+        const volTop = padT + priceH + 14;
+        const volH = H - padB - volTop;
+        const plotW = W - padL - padR;
+        const n = slice.length;
+        const xAt = (i) => padL + (i / Math.max(n - 1, 1)) * plotW;
+
+        const k = valKey();
+        const colors = ["var(--accent)", "var(--cmp-2)", "var(--cmp-3)"];
+        const seriesList = [{ name: primaryItem.name, color: colors[0], data: slice }];
+        if (comparing) {
+          state.compare.forEach((slug, idx) => {
+            const ci = items.find((x) => x.slug === slug);
+            if (ci) seriesList.push({ name: ci.name, color: colors[idx + 1], data: ci.series.slice(-state.range) });
+          });
+        }
+
+        let ys = [];
+        const plotted = seriesList.map((s) => {
+          const base = s.data.find((p) => p[k] != null && p[k] > 0)?.[k] ?? null;
+          const vals = s.data.map((p) => {
+            const raw = p[k];
+            if (raw == null || !Number.isFinite(raw)) return null;
+            if (comparing) return base ? ((raw / base) - 1) * 100 : null;
+            return state.scale === "log" && raw > 0 ? Math.log10(raw) : raw;
+          });
+          vals.forEach((v) => { if (v != null) ys.push(v); });
+          if (!comparing && state.showBand) {
+            s.data.forEach((p) => {
+              const mn = p[minKey()], mx = p[maxKey()];
+              if (mn != null && mn > 0) ys.push(state.scale === "log" ? Math.log10(mn) : mn);
+              if (mx != null && mx > 0) ys.push(state.scale === "log" ? Math.log10(mx) : mx);
+            });
+          }
+          return { ...s, vals };
+        });
+
+        let yMin = ys.length ? Math.min(...ys) : 0;
+        let yMax = ys.length ? Math.max(...ys) : 1;
+        if (yMax - yMin < 1e-6) { yMin -= 1; yMax += 1; }
+        const margin = (yMax - yMin) * 0.08;
+        yMin -= margin; yMax += margin;
+        if (!comparing && state.scale === "linear") yMin = Math.max(0, yMin);
+        const yAt = (v) => padT + priceH - ((v - yMin) / (yMax - yMin)) * priceH;
+
+        let out = "";
+        // Horizontal grid & labels
+        for (let t = 0; t <= 4; t++) {
+          const frac = t / 4;
+          const val = yMin + (yMax - yMin) * frac;
+          const y = yAt(val);
+          const lbl = comparing
+            ? (val >= 0 ? "+" : "") + val.toFixed(1) + "%"
+            : fmtPrice(state.scale === "log" ? Math.pow(10, val) : val);
+          out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1"></line>`;
+          out += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--ink-soft)" font-family="var(--font-mono)" font-size="10">${lbl}</text>`;
+        }
+
+        // Anchor shift vertical dashed markers (single item mode), staggered to avoid label overlap.
+        if (!comparing) {
+          const shortLbl = (a) => a === "div" ? "D" : a === "chaos" ? "C" : a === "ex" ? "E" : "?";
+          const rowLastX = [-999, -999, -999, -999];
+          slice.forEach((p, i) => {
+            if (!p.anchorChanged) return;
+            const x = xAt(i);
+            const tag = shortLbl(p.previousAnchor) + "→" + shortLbl(p.sourceAnchor);
+            let row = rowLastX.findIndex((lx) => x - lx > 44);
+            if (row === -1) row = 0;
+            rowLastX[row] = x;
+            const ly = padT + 10 + row * 12;
+            out += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${H - padB}" stroke="var(--ink-soft)" stroke-dasharray="3 3" stroke-width="1"></line>`;
+            const textAnchor = x > W - padR - 40 ? "end" : "start";
+            const tx = textAnchor === "end" ? x - 3 : x + 3;
+            out += `<text x="${tx.toFixed(1)}" y="${ly}" text-anchor="${textAnchor}" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="9">${tag}</text>`;
+          });
+        }
+
+        // Gap shading strips
+        slice.forEach((p, i) => {
+          if (!p.isGap) return;
+          const x = xAt(i);
+          const bw = plotW / Math.max(n - 1, 1);
+          out += `<rect x="${(x - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${priceH}" fill="var(--gap-ink)" opacity="0.09"></rect>`;
+        });
+
+        // Optional extremes band (OFF by default)
+        if (!comparing && state.showBand) {
+          let seg = [];
+          const flush = () => {
+            if (seg.length < 2) { seg = []; return; }
+            const top = seg.map((p) => p.x.toFixed(1) + "," + p.yMax.toFixed(1)).join("L");
+            const bot = [...seg].reverse().map((p) => p.x.toFixed(1) + "," + p.yMin.toFixed(1)).join("L");
+            out += `<path d="M${top}L${bot}Z" fill="var(--accent)" opacity="0.14"></path>`;
+            seg = [];
+          };
+          slice.forEach((p, i) => {
+            const mn = p[minKey()], mx = p[maxKey()];
+            if (p.isGap || mn == null || mx == null || mn <= 0 || mx <= 0) { flush(); return; }
+            seg.push({
+              x: xAt(i),
+              yMin: yAt(state.scale === "log" ? Math.log10(mn) : mn),
+              yMax: yAt(state.scale === "log" ? Math.log10(mx) : mx),
+            });
+          });
+          flush();
+        }
+
+        // Lines (strictly broken across gaps)
+        plotted.forEach((s) => {
+          let seg = [];
+          const flush = () => {
+            if (!seg.length) return;
+            if (seg.length === 1) {
+              out += `<circle cx="${seg[0][0].toFixed(1)}" cy="${seg[0][1].toFixed(1)}" r="2.6" fill="${s.color}"></circle>`;
+            } else {
+              const d = "M" + seg.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join("L");
+              out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>`;
+            }
+            seg = [];
+          };
+          s.vals.forEach((v, i) => {
+            if (v == null) { flush(); return; }
+            seg.push([xAt(i), yAt(v)]);
+          });
+          flush();
+        });
+
+        // Volume bars below (blank on gaps)
+        const maxVol = Math.max(1, ...slice.map((p) => p.volDiv || 0));
+        const barW = Math.max(2, (plotW / n) * 0.65);
+        out += `<line x1="${padL}" y1="${volTop}" x2="${W - padR}" y2="${volTop}" stroke="var(--border)" stroke-width="1"></line>`;
+        out += `<text x="${padL - 8}" y="${volTop + 10}" text-anchor="end" fill="var(--ink-soft)" font-family="var(--font-mono)" font-size="9">Vol</text>`;
+        slice.forEach((p, i) => {
+          if (p.isGap || !p.volDiv) return;
+          const bh = Math.max(2, (p.volDiv / maxVol) * volH);
+          const x = xAt(i) - barW / 2;
+          const y = volTop + volH - bh;
+          out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${p.trust === "thin" ? "var(--thin-ink)" : "var(--accent)"}" opacity="0.55"></rect>`;
+        });
+
+        // Time ticks
+        [0, Math.floor((n - 1) / 3), Math.floor(((n - 1) * 2) / 3), n - 1].forEach((idx) => {
+          const p = slice[idx];
+          if (!p) return;
+          const x = xAt(idx);
+          const anchor = idx === 0 ? "start" : idx === n - 1 ? "end" : "middle";
+          out += `<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${anchor}" fill="var(--ink-soft)" font-family="var(--font-mono)" font-size="10">${fmtTime(p.hourId)}</text>`;
+        });
+
+        out += `<line id="crosshairLine" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="var(--ink-muted)" stroke-width="1" stroke-dasharray="2 2" style="display:none"></line>`;
+        svg.innerHTML = out;
+
+        const legend = document.getElementById("legendRow");
+        legend.innerHTML = plotted.map((s) => `<span><span class="swatch" style="background:${s.color}"></span>${s.name}</span>`).join("")
+          + (comparing ? "<span>Indexed to 0% at range start</span>" : `<span>Unit: ${unitLabel()} · Dashed line = 24h anchor shift (D/C/E) · Shaded = gap</span>`);
+
+        // Hover crosshair
+        const tip = document.getElementById("tooltip");
+        const ch = document.getElementById("crosshairLine");
+        svg.onmousemove = (ev) => {
+          const rect = svg.getBoundingClientRect();
+          const mx = ((ev.clientX - rect.left) / rect.width) * W;
+          const idx = Math.max(0, Math.min(n - 1, Math.round(((mx - padL) / plotW) * (n - 1))));
+          const p = slice[idx];
+          const cx = xAt(idx);
+          ch.setAttribute("x1", cx.toFixed(1));
+          ch.setAttribute("x2", cx.toFixed(1));
+          ch.style.display = "block";
+          tip.classList.add("visible");
+          tip.innerHTML = p.isGap
+            ? `${fmtTime(p.hourId)}<br>GAP (no trade on ${p.sourceAnchor || "—"})`
+            : `${fmtTime(p.hourId)}<br>${fmtPrice(p[k])} ${unitLabel()} · ${fmtPrice(p.volDiv)} Div · ${p.trust}`;
+        };
+        svg.onmouseleave = () => {
+          ch.style.display = "none";
+          tip.classList.remove("visible");
+        };
+      }
+
+      document.querySelectorAll("[data-unit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.unit = btn.dataset.unit;
+          document.querySelectorAll("[data-unit]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          render();
+        });
+      });
+      document.querySelectorAll("[data-scale]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.scale = btn.dataset.scale;
+          document.querySelectorAll("[data-scale]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          render();
+        });
+      });
+      document.querySelectorAll("[data-range]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.range = Number(btn.dataset.range);
+          document.querySelectorAll("[data-range]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          render();
+        });
+      });
+      document.getElementById("bandToggle").addEventListener("click", (e) => {
+        state.showBand = !state.showBand;
+        e.currentTarget.setAttribute("aria-pressed", String(state.showBand));
+        render();
+      });
+      document.getElementById("themeToggle").addEventListener("click", (e) => {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        html.setAttribute("data-theme", state.theme);
+        e.currentTarget.textContent = state.theme === "dark" ? "Light" : "Dark";
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>
