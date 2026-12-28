@@ -2,7 +2,7 @@ import "./styles.css";
 import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/best-time.ts";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
-import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
+import { changeIn, invertChange, priceIn } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
@@ -125,12 +125,6 @@ function parseAmount(raw: string): number | null {
   return raw.trim() !== "" && Number.isFinite(n) && n > 0 && n <= 1e9 ? n : null;
 }
 
-/** One is the natural amount, unless one is worth next to nothing. Then a round number reads better. */
-function startAmount(rate: number | null): number {
-  if (rate === null || rate >= 0.01) return 1;
-  return 10 ** Math.ceil(-Math.log10(rate));
-}
-
 /** Ids of what is on the left and on the right. */
 function sides(): Record<Side, string> {
   const orb = ORB_IDS[activeUnit(item!)];
@@ -147,13 +141,29 @@ function sideHtml(side: Side): string {
   return `<div class="side"><h1>${button}</h1>${starHtml(it.s, esc(it.n), favourites().has(it.s))}</div>`;
 }
 
+function renderStats(extra: { vol?: string; d7?: string } = {}): void {
+  const box = document.getElementById("stats");
+  if (!box || !item || !latest) return;
+  const stats: Array<{ label: string; html: string; vol?: boolean }> = [];
+  if (extra.vol) stats.push({ label: "VOL", html: extra.vol, vol: true });
+  const c = item.t === "g" ? null : changeIn(item, activeUnit(item), latest.anchors);
+  if (c !== null) stats.push({ label: "24H", html: changeHtml(flip ? invertChange(c) : c) });
+  if (extra.d7) stats.push({ label: "7D", html: extra.d7 });
+  box.innerHTML = stats
+    .map(
+      (s) =>
+        `<div class="stat"><span class="stat-label">${s.label}</span><span class="stat-val${s.vol ? " stat-vol" : ""}">${s.html}</span></div>`,
+    )
+    .join("");
+}
+
+/** One is the natural amount everywhere, including swapped pairs. */
 function renderPair(): void {
   const it = item!;
   const u = activeUnit(it);
   const rate = currentRate(it, u);
-  if (amount === null) amount = startAmount(rate);
+  if (amount === null) amount = 1;
   const gap = it.t === "g";
-  const c = gap ? null : changeIn(it, u, latest!.anchors);
   const leftName = flip ? ORB_NAMES[u] : UNITS.map((k) => (ORB_IDS[k] === it.id ? ORB_NAMES[k] : "")).join("");
   const cls = gap ? "is-none" : it.t === "t" ? "is-few" : "";
 
@@ -161,12 +171,11 @@ function renderPair(): void {
     <div class="rate-now ${cls}">
       <label class="ask"><input id="amount" type="text" inputmode="decimal" autocomplete="off" aria-label="Amount" value="${plainNumber(amount)}"><span>${leftName ? `${leftName} ` : ""}${leftName ? "buys" : "is worth"}</span></label>
       <output class="num" id="result" for="amount"></output>
-      ${c === null ? "" : `<p class="move">${changeHtml(flip ? invertChange(c) : c)} <span>in 24 h</span></p>`}
     </div>
     ${sideHtml("right")}
-    <p class="aside" id="aside"></p>
-    <div class="facts" id="facts"></div>
-    <p class="best-time" id="best-time"></p>`;
+    <div class="stats" id="stats"></div>
+    <p class="aside" id="aside"></p>`;
+  renderStats();
   writeResult();
   renderBestTime();
 
@@ -182,7 +191,7 @@ function renderPair(): void {
     writeResult();
   });
   input.addEventListener("blur", () => {
-    if (amount === null) amount = startAmount(currentRate(it, activeUnit(it)));
+    if (amount === null) amount = 1;
     input.value = plainNumber(amount);
     fit();
     writeResult();
@@ -207,37 +216,27 @@ function writeResult(): void {
   if (it.t === "g") {
     aside.textContent =
       it.age !== undefined
-        ? `No trades last hour. Last known price, ${it.age} ${it.age === 1 ? "hour" : "hours"} old.`
-        : "No trades last hour.";
+        ? `No trades last hour (${it.age}h old)`
+        : "No trades last hour";
     return;
   }
   if (it.un === 1) {
-    aside.textContent = "Unusual price: more than 5 times away from the last 24 hours. Left out of the chart.";
+    aside.textContent = "Unusual price (left out of chart)";
     return;
   }
-  const own = UNITS.find((k) => ORB_IDS[k] === it.id);
-  const route = own ? (flip ? betterRoute(u, own, latest!.anchors) : betterRoute(own, u, latest!.anchors)) : null;
-  if (route) {
-    aside.innerHTML = `<span class="route" title="Two trades instead of one, at last hour's average prices. Gold fees are not included.">${iconHtml(ORB_IDS[route.via])}Through ${ORB_NAMES[route.via]}: about ${fmtNum(route.rate * amount)}, ${Math.round(route.gainPct)}% more</span>`;
-    return;
-  }
-  aside.textContent = it.t === "t" ? "Few trades last hour, so this price can jump." : "";
+  aside.textContent = it.t === "t" ? "Few trades last hour" : "";
 }
 
 // ------------------------------------------------------------------ controls
 
 function renderTools(): void {
-  const it = item!;
-  const u = activeUnit(it);
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.["tool"];
-  $("tools").innerHTML = `<div class="tabs" role="group" aria-label="Priced in">
-      ${unitsFor(it).map((k) => `<button type="button" data-tool="u-${k}" aria-pressed="${k === u}">${ORB_NAMES[k]}</button>`).join("")}
-      <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg>Swap</button>
-    </div>
-    <div class="tabs right" role="group" aria-label="Chart">
+  $("tools").innerHTML = `<div class="tabs left" role="group" aria-label="Chart tools">
+      <button type="button" class="log" data-tool="log" aria-pressed="${showLog}" aria-label="Logarithmic scale" title="Equal steps for equal percentages. Useful when a price has multiplied."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5V19.5H20.5M2.8 5.5H5M2.8 8.5H5M2.8 13.5H5"/><path d="M7.5 17.5C8.5 10.5 12.5 6.8 20 5.5"/></svg></button>
       <button type="button" class="ruler" data-tool="measure" aria-pressed="${chart?.armed ?? false}" aria-label="Measure a move" title="Measure a move between two points. Or hold Shift and click."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15.5 12.5-12.5 5.5 5.5L8.5 21ZM7 11.5l2 2M10 8.5l2.7 2.7M13 5.5l2 2"/></svg></button>
-      <button type="button" data-tool="log" aria-pressed="${showLog}" title="Equal steps for equal percentages. Useful when a price has multiplied.">Log</button>
-      <i aria-hidden="true"></i>
+    </div>
+    <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" aria-label="Swap pair" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg></button>
+    <div class="tabs right" role="group" aria-label="Interval">
       ${INTERVALS.map((i) => `<button type="button" data-tool="i-${i.key}" aria-pressed="${i.key === interval}" title="${i.title}">${i.label}</button>`).join("")}
     </div>`;
   if (focused) $("tools").querySelector<HTMLElement>(`[data-tool="${focused}"]`)?.focus();
@@ -250,20 +249,17 @@ function onTool(name: string): void {
   }
   if (name === "log") showLog = !showLog;
   else if (name === "swap") {
-    const rate = item ? currentRate(item, activeUnit(item)) : null;
-    // Turn the question around too: "1 Divine buys 359 Exalted" becomes "359 Exalted buys 1 Divine".
-    amount = rate !== null && amount !== null ? rate * amount : null;
     flip = !flip;
-  } else if (name.startsWith("u-")) {
-    unit = name.slice(2) as UnitKey;
-    amount = null;
+    amount = 1;
   } else if (name.startsWith("i-")) {
     interval = name.slice(2) as Interval;
     extraMonths = 0;
   }
   syncUrl();
-  if (name === "swap" || name.startsWith("u-")) habits = null;
-  if (name === "swap" || name.startsWith("u-")) renderPair();
+  if (name === "swap") {
+    habits = null;
+    renderPair();
+  }
   renderTools();
   void drawChart();
 }
@@ -333,10 +329,10 @@ function renderBestTime(): void {
   const best = habits ? bestTime(habits, now) : null;
   const part = (from: number): string => {
     const until = formatLocalTime(from + WINDOW_HOURS * 3600);
-    return isInWindow(from, now) ? `<b class="now">now, until ${until}</b>` : `<b>${formatLocalTime(from)} to ${until}</b>`;
+    return isInWindow(from, now) ? `<b class="now">now–${until}</b>` : `<b>${formatLocalTime(from)}–${until}</b>`;
   };
   const html = best
-    ? `<span title="Learned from the last weeks, newer days count more. On ${best.held} of the last ${best.days} days it did cost more in the dear hours.">Usually cheapest ${part(best.lowSec)}, dearest ${part(best.highSec)}, about ${Math.round(best.gapPct)}% apart</span>`
+    ? `<span title="Learned from the last weeks, newer days count more. On ${best.held} of the last ${best.days} days it cost more in the peak hours.">Low ${part(best.lowSec)} · High ${part(best.highSec)} (~${Math.round(best.gapPct)}%)</span>`
     : "";
   if (box.innerHTML !== html) box.innerHTML = html;
 }
@@ -356,17 +352,13 @@ function renderFacts(points: readonly HourPoint[]): void {
   const ok = (p: HourPoint | undefined): p is HourPoint & { value: number } =>
     p !== undefined && p.value !== null && !p.unusual;
   const day = points.slice(-24);
-  const prices = day.filter(ok).map((p) => p.value);
-  const facts: string[] = [];
-  if (prices.length > 1) {
-    facts.push(`24 h range <b>${fmtNum(Math.min(...prices))}</b> to <b>${fmtNum(Math.max(...prices))}</b>`);
-  }
+  const traded = day.reduce((s, p) => s + p.volDiv, 0);
   const now = points[points.length - 1];
   const week = points[points.length - 169];
-  if (ok(now) && ok(week)) facts.push(`7 days ${changeHtml((now.value / week.value - 1) * 100)}`);
-  const traded = day.reduce((s, p) => s + p.volDiv, 0);
-  if (traded > 0) facts.push(`Traded in 24 h <b>${fmtCompact(traded)}</b> Divine`);
-  $("facts").innerHTML = facts.map((f) => `<p>${f}</p>`).join("");
+  renderStats({
+    ...(traded > 0 ? { vol: `<b>${fmtCompact(traded)}</b>${iconHtml(ORB_IDS.div, "Divine")}` } : {}),
+    ...(ok(now) && ok(week) ? { d7: changeHtml((now.value / week.value - 1) * 100) } : {}),
+  });
 }
 
 // ------------------------------------------------------------------ page
