@@ -32,6 +32,7 @@ export const CATEGORY_LABELS: Readonly<Record<CategoryName | "all", string>> = {
 
 export interface CompactItemLatest {
   id: string;
+  s: string;
   n: string;
   cat: number;
   pEx: number | null;

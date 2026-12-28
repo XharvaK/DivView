@@ -3,6 +3,7 @@ import { computeLeagueSeries, getTrustThresholds } from "../shared/pricing.ts";
 import {
   ANCHOR_IDS,
   ANCHOR_LIST,
+  PAIR_DIV_CHAOS_ID,
   type AnchorId,
   type HourLeagueSnapshot,
   type RawMarketRecord,
@@ -618,6 +619,28 @@ export async function processValidatedHour(
     }
 
     const catMap = leagueTodayData.get(league)!;
+    // Also record the direct Divine -> Chaos market rate once per hour inside currency.
+    const divC = latestSnap.anchors.divineInChaos;
+    if (divC && divC.priceInAnchor > 0) {
+      const existingCurr = catMap.get("currency");
+      const currPayload: TodayCategoryPayload =
+        existingCurr && existingCurr.dayUtc === day
+          ? existingCurr
+          : { dayUtc: day, league, category: "currency", items: {} };
+      const pairMap = currPayload.items[PAIR_DIV_CHAOS_ID] ?? {};
+      pairMap[String(hourId)] = [
+        roundSig(divC.priceInAnchor, 5),
+        Number(divC.itemVolume.toFixed(2)),
+        divC.itemVolume,
+        2,
+        1,
+        0,
+      ];
+      currPayload.items[PAIR_DIV_CHAOS_ID] = pairMap;
+      catMap.set("currency", currPayload);
+      if (!byCategory.has("currency")) byCategory.set("currency", []);
+    }
+
     for (const [cat, ids] of byCategory) {
       const existing = catMap.get(cat);
       const payload: TodayCategoryPayload =

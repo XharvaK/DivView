@@ -37,24 +37,25 @@ Measured on **2026-12-28** from real cached GGG hours (`Conquerors of Wraeclast`
 
 *(Item icons in `public/icons/`: 653 WebP files, max 108 px, q=78 -> **3,171,792 B** total, **4,857 B** avg; downloaded once and cached long-term.)*
 
-## Measured Phase 4 Vite Build Sizes (`vite v8.4.6`)
+## Measured Phase 4.5 Vite Build Sizes (`vite v8.4.6`)
 
 | Asset | Raw | Gzip / wire | Notes |
 |---|---:|---:|---|
-| `index.html` + `format.css` + `format.js` + `index.js` | 80,178 B | **22.64 KB** | Start-page shell (`format.js` 14.14 KB incl. icon map) |
-| `item.html` + `item.js` (extra on item page) | 17,403 B | **6.70 KB** | Chart + compare + unit/span controls |
+| `index.html` + `format.css` + `format.js` + `index.js` | 78,716 B | **22.05 KB** | Start-page shell (`format.js` 14.22 KB incl. icon map) |
+| `item.html` + `item.js` (extra on item page) | 18,066 B | **6.92 KB** | Chart + compare + unit/span controls + short slugs |
 | `how.html` + `how.js` | 3,098 B | **1.47 KB** | Shared `format.css` + `format.js` |
-| `vollkorn-latin-500-normal.woff2` | 26,072 B | **26.07 KB** | Loaded once (all 7 subsets = 107 KB on disk) |
+| `stix-two-text-latin-400-normal.woff2` | 19,100 B | **19.10 KB** | Latin-only fallback (Windows uses built-in Sitka) |
 | First ~24 visible icons (cold visit) | ~117 KB | **~117 KB** | `public/icons/*.webp`, lazy-loaded below the fold |
 
-**Start-page budget check (code + data, excl. fonts & icons):** `22.64 KB` code + `26.97 KB` `latest/{sc}` `payloadGz` = **`49.61 KB`** (under the `200 KB` limit; `75.68 KB` counting Vollkorn latin 500).
+**Start-page budget check (code + data, excl. fonts & icons):** `22.05 KB` code + `26.97 KB` `latest/{sc}` `payloadGz` = **`49.02 KB`** (under the `200 KB` limit; `68.12 KB` counting STIX Two Text latin-400).
 
 ## Exact Measured Collector IO (Emulator `IoCounter`, SC + HC, `WINDOW_HOURS = 48`)
 
 | Scenario | Writes | Reads | Deletes | % of 20k write / 50k read daily cap |
 |---|---:|---:|---:|---|
-| **24 hourly runs + 1 UTC day rollover** | **3,164** | **5,553** | 0 (48 steady state) | **15.8%** writes / **11.1%** reads |
-| **48-hour catch-up (2 UTC rollovers)** | **6,102** | **5,473** | 0 | **30.5%** writes / **10.9%** reads |
+| **24 hourly runs + 1 UTC day rollover** | **3,168** | **5,557** | 0 (48 steady state) | **15.8%** writes / **11.1%** reads |
+| **48-hour catch-up (2 UTC rollovers)** | **6,110** | **5,481** | 0 | **30.6%** writes / **11.0%** reads |
+| **Full-league single-pass backfill (404 h, 17 d)** | **2,835** | **0** | 0 | **14.2%** writes / **0%** reads |
 
 - Hourly ticks write ONLY `latest`, `today`, `state_hours`, and `meta`.
 - `WINDOW_HOURS = 48` keeps the full trailing 24h anchor window for `hourId - 24h` so 24h changes and Rising/Falling movers are accurate.
@@ -62,7 +63,7 @@ Measured on **2026-12-28** from real cached GGG hours (`Conquerors of Wraeclast`
 
 ## Traffic Comparison: 100 / 1,000 / 10,000 Visitors / Day (REST + `DecompressionStream`)
 
-Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-page views (`today/currency` 12h avg ≈ `31 KB` base64 + `history` ≈ `3 KB` base64), cached in browser until next `:00` UTC (`1.2×` fetches/visit). Hosting transfer uses real measured Phase 4 build sizes: **~172 KB** cold (`22.64` shell + `6.70` item + `26.07` Vollkorn latin + `~117` first 24 icons) and **~0 KB** warm (immutable cache); tables below show blended `25%` cold ≈ **`~43 KB`/visit** plus the all-cold floor.
+Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-page views (`today/currency` 12h avg ≈ `31 KB` base64 + `history` ≈ `3 KB` base64), cached in browser until next `:00` UTC (`1.2×` fetches/visit). Hosting transfer uses real measured Phase 4.5 build sizes: **~165 KB** cold (`22.05` shell + `6.92` item + `19.10` STIX latin + `~117` first 24 icons) and **~0 KB** warm (immutable cache); tables below show blended `25%` cold ≈ **`~41 KB`/visit** plus the all-cold floor.
 
 ### Option 1 — Pure Firestore (`latest` + `today` + `history` via REST `payloadGz`)
 

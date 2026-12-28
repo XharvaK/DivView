@@ -1,6 +1,7 @@
 import "./styles.css";
 import { fetchLatest } from "./firestore-client.ts";
 import {
+  ORB_CODES,
   ORB_IDS,
   ORB_NAMES,
   changeHtml,
@@ -27,6 +28,11 @@ import {
 } from "./types.ts";
 
 const ANCHOR_ID_SET = new Set<string>([ORB_IDS.ex, ORB_IDS.div, ORB_IDS.chaos]);
+const ORB_SLUGS: Readonly<Record<UnitKey, string>> = {
+  div: "divine-orb",
+  ex: "exalted-orb",
+  chaos: "chaos-orb",
+};
 
 const LIST_ICONS = {
   trade: '<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>',
@@ -42,6 +48,8 @@ let searchQuery = new URLSearchParams(location.search).get("q") ?? "";
 let activeTab = 0;
 let currentData: LatestDocPayload | null = null;
 const forceLate = new URLSearchParams(location.search).has("late");
+const testRateRaw = new URLSearchParams(location.search).get("testrate");
+const testRate = testRateRaw && Number.isFinite(Number(testRateRaw)) ? Number(testRateRaw) : null;
 
 function parseCatQuery(): FilterCat {
   const raw = new URLSearchParams(location.search).get("cat");
@@ -58,6 +66,7 @@ function syncUrl(): void {
   if (activeCat !== "currency") q.set("cat", activeCat);
   if (searchQuery.trim()) q.set("q", searchQuery.trim());
   if (forceLate) q.set("late", "1");
+  if (testRate !== null) q.set("testrate", String(testRate));
   const str = q.toString();
   history.replaceState(null, "", str ? `index.html?${str}` : "index.html");
 }
@@ -102,7 +111,9 @@ function rowHtml(item: CompactItemLatest, lazy = false): string {
   }
   if (item.un === 1) notes.push("unusual price");
   const title = notes.length > 0 ? `${item.n}, ${notes.join(", ")}` : item.n;
-  const href = `item.html?league=${league}&id=${encodeURIComponent(item.id)}`;
+  const leaguePrefix = league !== "sc" ? `league=${league}&` : "";
+  const slug = item.s || encodeURIComponent(item.id);
+  const href = `item.html?${leaguePrefix}item=${encodeURIComponent(slug)}`;
   const pHtml = price === null ? `<b class="price">·</b>` : pricedHtml(price, u);
   return `<a class="row ${cls}" href="${href}" title="${esc(title)}">${iconHtml(item.id, "", lazy)}<span>${esc(item.n)}</span>${pHtml}${changeHtml(isGap ? null : item.c24)}</a>`;
 }
@@ -119,12 +130,14 @@ function renderRates(data: LatestDocPayload): void {
     .map(([a, b, r]) => {
       const p = sparkPath(r.spk, 400, 60, 5);
       const hasGap = r.spk.some((v) => v === null || !Number.isFinite(v));
+      const leaguePrefix = league !== "sc" ? `league=${league}&` : "";
       const unitParam = b === "ex" ? "" : `&unit=${b}`;
-      const href = `item.html?league=${league}&id=${encodeURIComponent(ORB_IDS[a])}${unitParam}`;
+      const href = `item.html?${leaguePrefix}item=${ORB_SLUGS[a]}${unitParam}`;
+      const shownVal = testRate !== null ? testRate : r.p;
       const area = p && !hasGap ? `<path d="${p}L400 60L0 60Z" fill="var(--wash)"/>` : "";
-      return `<a class="card rate" href="${href}" aria-label="1 ${ORB_NAMES[a]} is ${fmtNum(r.p)} ${ORB_NAMES[b]}">
-        <span class="pair">1 ${iconHtml(ORB_IDS[a], ORB_NAMES[a])} =</span>
-        <b><span class="leaf">${fmtNum(r.p)}</span>${iconHtml(ORB_IDS[b], ORB_NAMES[b])}</b>
+      return `<a class="card rate" href="${href}" aria-label="1 ${ORB_NAMES[a]} is ${fmtNum(shownVal)} ${ORB_NAMES[b]}">
+        <span class="pair">1 ${iconHtml(ORB_IDS[a], ORB_NAMES[a])} <span class="code">${ORB_CODES[a]}</span> =</span>
+        <b><span class="leaf">${fmtNum(shownVal)}</span>${iconHtml(ORB_IDS[b], ORB_NAMES[b])}<span class="code">${ORB_CODES[b]}</span></b>
         ${changeHtml(r.c24, "p")}
         <svg viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true">${area}${p ? `<path d="${p}" fill="none" stroke="var(--gold)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>` : ""}</svg>
       </a>`;

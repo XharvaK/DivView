@@ -19,6 +19,12 @@ export const ORB_NAMES: Readonly<Record<UnitKey, string>> = {
   chaos: "Chaos",
 };
 
+export const ORB_CODES: Readonly<Record<UnitKey, string>> = {
+  div: "Div",
+  ex: "Exa",
+  chaos: "Cha",
+};
+
 export const LOGO_SVG =
   `<svg viewBox="0 0 31 32" aria-hidden="true"><path stroke-width="4.2" d="M3 9 13 30 21 13 24 17 29 2"/></svg>`;
 
@@ -106,6 +112,11 @@ export function initLook(): void {
   const q = new URLSearchParams(location.search);
   const look = q.get("look") || localStorage.getItem("divview_look") || "dark";
   document.documentElement.dataset["look"] = look === "light" ? "light" : "dark";
+  if (q.get("font") === "stix") {
+    document.documentElement.dataset["font"] = "stix";
+  } else {
+    delete document.documentElement.dataset["font"];
+  }
 }
 
 export function renderHeader(opts: {

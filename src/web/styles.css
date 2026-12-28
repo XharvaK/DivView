@@ -1,8 +1,10 @@
-/* DivView — derived faithfully from Design C. One font (Vollkorn 500), no text under 14 px. */
-@import "@fontsource/vollkorn/500.css";
+/* DivView — derived faithfully from Design C. Sitka on Windows, self-hosted STIX Two Text (latin, weight 400) elsewhere. */
+@import "@fontsource/stix-two-text/latin-400.css";
 
 :root {
   color-scheme: dark;
+  --font-display: "Sitka Display", "Sitka Heading", "STIX Two Text", Georgia, serif;
+  --font-body: "Sitka Subheading", "Sitka Text", "STIX Two Text", Georgia, serif;
   --bg: #080b11;
   --bg2: #121a27;
   --card: #131b28;
@@ -41,14 +43,18 @@
   --drop: drop-shadow(0 0.2rem 0.25rem rgba(60, 40, 10, 0.3));
 }
 
+:root[data-font="stix"] {
+  --font-display: "STIX Two Text", Georgia, serif;
+  --font-body: "STIX Two Text", Georgia, serif;
+}
+
 * { box-sizing: border-box; margin: 0; }
 html { font-size: 17px; scrollbar-gutter: stable; }
 body {
   min-height: 100vh;
   color: var(--ink);
   background: radial-gradient(90rem 40rem at 50% -14rem, var(--bg2), var(--bg) 70%) no-repeat var(--bg);
-  font: 500 1.06rem/1.35 "Vollkorn", Georgia, serif;
-  font-variant-numeric: lining-nums tabular-nums;
+  font: 400 1.06rem/1.35 var(--font-body);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -57,13 +63,23 @@ button, input, select { font: inherit; color: inherit; background: none; border:
 button { cursor: pointer; }
 img { display: block; object-fit: contain; filter: var(--drop); }
 code { font-family: inherit; }
+
+/* Lining tabular digits everywhere — declared AFTER font shorthands so nothing resets them. */
+html, body, button, input, select, svg, svg text {
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: "lnum" 1, "tnum" 1;
+}
+
+.logo, h1, h2, .rate b, .top h1, .top .now, .facts b, .facts .price, .how-title {
+  font-family: var(--font-display);
+}
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 0.4rem; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 main, header, footer { width: min(80rem, 100% - 2.5rem); margin-inline: auto; }
 header { display: flex; align-items: center; gap: 1rem; height: 4.9rem; }
 .logo {
-  display: flex; align-items: baseline; font-size: 2rem; font-weight: 500;
+  display: flex; align-items: baseline; font-size: 2rem; font-weight: 400;
   line-height: 1; letter-spacing: 0.005em;
 }
 .logo svg {
@@ -99,7 +115,7 @@ header { display: flex; align-items: center; gap: 1rem; height: 4.9rem; }
   background: linear-gradient(180deg, var(--card), var(--card2));
   border: 1px solid var(--line); border-radius: 0.9rem;
 }
-h2 { font-size: 1.3rem; font-weight: 500; color: var(--gold); line-height: 1.1; }
+h2 { font-size: 1.3rem; font-weight: 400; color: var(--gold); line-height: 1.1; }
 .leaf {
   background: var(--leaf); -webkit-background-clip: text;
   background-clip: text; color: transparent;
@@ -114,13 +130,19 @@ h2 { font-size: 1.3rem; font-weight: 500; color: var(--gold); line-height: 1.1; 
   overflow: hidden; transition: border-color 0.15s;
 }
 .rate:hover { border-color: var(--line2); }
-.rate .pair { display: flex; align-items: center; gap: 0.55rem; color: var(--soft); font-size: 1.7rem; }
+.rate .pair {
+  display: flex; align-items: center; gap: 0.5rem;
+  color: var(--soft); font-size: 1.7rem; white-space: nowrap;
+}
 .rate .pair img { width: 2.7rem; height: 2.7rem; }
+.rate .pair .code { color: var(--soft); font-size: 1.7rem; }
 .rate b {
-  display: flex; align-items: center; gap: 0.8rem;
-  font-size: 4.3rem; font-weight: 500; line-height: 1.12; margin-top: 0.2rem;
+  display: flex; align-items: center; gap: 0.6rem;
+  font-size: 4.3rem; font-weight: 400; line-height: 1.12; margin-top: 0.2rem;
+  white-space: nowrap;
 }
 .rate b img { width: 3.5rem; height: 3.5rem; }
+.rate b .code { color: var(--soft); font-size: 2.1rem; font-weight: 400; font-family: var(--font-display); }
 .rate p { font-size: 1.15rem; }
 .rate p::after { content: " in 24 h"; color: var(--soft); }
 .rate svg { width: calc(100% + 2.8rem); height: 3.6rem; margin: 0.55rem -1.4rem 0; }
@@ -146,7 +168,7 @@ h2 { font-size: 1.3rem; font-weight: 500; color: var(--gold); line-height: 1.1; 
   overflow-wrap: break-word; min-width: 0;
 }
 .row em { font-style: normal; text-align: right; white-space: nowrap; font-size: 1.02rem; }
-.price { display: inline-flex; align-items: center; gap: 0.32rem; font-weight: 500; font-size: 1.12rem; white-space: nowrap; }
+.price { display: inline-flex; align-items: center; gap: 0.32rem; font-weight: 400; font-size: 1.12rem; white-space: nowrap; }
 .price img { width: 1.4rem; height: 1.4rem; }
 .row.few .price, .row.few em { color: var(--soft); }
 .row.none .price, .row.none em { color: var(--soft); opacity: 0.72; }
@@ -200,11 +222,12 @@ footer a { color: var(--gold); }
 /* Item page */
 .top { display: flex; align-items: center; gap: 1.3rem; margin: 0.6rem 0 1.2rem; }
 .top > img { width: 5.4rem; height: 5.4rem; flex-shrink: 0; }
-.top h1 { font-size: 1.9rem; font-weight: 500; line-height: 1.15; }
+.top h1 { font-size: 1.9rem; font-weight: 400; line-height: 1.15; }
 .top .now {
-  display: flex; align-items: center; gap: 0.7rem;
-  font-size: 3.5rem; font-weight: 500; line-height: 1.1; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 0.6rem;
+  font-size: 3.5rem; font-weight: 400; line-height: 1.1; flex-wrap: nowrap; white-space: nowrap;
 }
+.top .now .code { color: var(--soft); font-size: 2.1rem; font-weight: 400; }
 .top .now.is-few .num-main, .top .now.is-none .num-main { color: var(--soft); background: none; }
 .top .now.is-none .num-main { opacity: 0.78; }
 .top .now img { width: 2.6rem; height: 2.6rem; }
@@ -269,7 +292,7 @@ footer a { color: var(--gold); }
   padding: 0.4rem 0.8rem; white-space: nowrap; text-align: center;
   opacity: 0; transition: opacity 0.1s; z-index: 5;
 }
-.tip b { font-weight: 500; font-size: 1.15rem; color: var(--gold); }
+.tip b { font-weight: 400; font-size: 1.15rem; color: var(--gold); }
 .tip small { display: block; color: var(--soft); font-size: 0.9rem; }
 
 .facts { margin-top: 1.1rem; }
@@ -277,13 +300,13 @@ footer a { color: var(--gold); }
   padding: 1rem 1.3rem; display: flex; align-items: baseline;
   justify-content: space-between; gap: 0.7rem; color: var(--soft);
 }
-.facts b { font-weight: 500; font-size: 1.5rem; color: var(--ink); white-space: nowrap; }
+.facts b { font-weight: 400; font-size: 1.5rem; color: var(--ink); white-space: nowrap; }
 .facts .price { font-size: 1.5rem; color: var(--ink); }
 .facts .price img { width: 1.6rem; height: 1.6rem; }
 
 /* How it works */
 .how-wrap { max-width: 52rem; }
-.how-title { font-size: 2.2rem; font-weight: 500; color: var(--gold); margin: 0.6rem 0 1.2rem; }
+.how-title { font-size: 2.2rem; font-weight: 400; color: var(--gold); margin: 0.6rem 0 1.2rem; }
 .how-card { padding: 1.2rem 1.4rem; margin-bottom: 1rem; }
 .how-card h2 { margin-bottom: 0.5rem; }
 .how-card p + p { margin-top: 0.65rem; }
@@ -295,9 +318,14 @@ footer a { color: var(--gold); }
 
 @media (max-width: 900px) {
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rate b { font-size: 3rem; }
-  .rate b img { width: 2.5rem; height: 2.5rem; }
-  .rate .pair img { width: 2.2rem; height: 2.2rem; }
+  .rate { padding: 1.2rem 0.8rem 0; }
+  .rate .pair, .rate .pair .code { font-size: 1.35rem; gap: 0.35rem; }
+  .rate .pair img { width: 2.1rem; height: 2.1rem; }
+  .rate b { font-size: 2.6rem; gap: 0.38rem; }
+  .rate b img { width: 2.2rem; height: 2.2rem; }
+  .rate b .code { font-size: 1.35rem; }
+  .rate svg { width: calc(100% + 1.6rem); margin: 0.55rem -0.8rem 0; }
+  .top .now .code { font-size: 1.6rem; }
   .tabs { display: flex; margin-top: 1.1rem; }
   .tabs button { flex: 1; }
   .lists.three { display: block; margin-top: 0.7rem; }
@@ -323,14 +351,15 @@ footer a { color: var(--gold); }
 
   .rates.three { grid-template-columns: 1fr; gap: 0.6rem; }
   .rate {
-    grid-template-columns: auto 1fr auto; padding: 0.75rem 1rem 0.7rem;
-    align-items: center; justify-items: start; gap: 0 0.9rem;
+    grid-template-columns: auto 1fr auto; padding: 0.72rem 0.85rem 0.68rem;
+    align-items: center; justify-items: start; gap: 0 0.5rem;
   }
-  .rate .pair { gap: 0.35rem; font-size: 1.25rem; }
-  .rate .pair img { width: 2rem; height: 2rem; }
-  .rate b { font-size: 2.35rem; margin: 0; justify-self: end; gap: 0.45rem; }
-  .rate b img { width: 2rem; height: 2rem; }
-  .rate p { min-width: 3.9rem; text-align: right; font-size: 1.05rem; }
+  .rate .pair, .rate .pair .code { gap: 0.28rem; font-size: 1.1rem; }
+  .rate .pair img { width: 1.7rem; height: 1.7rem; }
+  .rate b { font-size: 2rem; margin: 0; justify-self: end; gap: 0.3rem; }
+  .rate b img { width: 1.7rem; height: 1.7rem; }
+  .rate b .code { font-size: 1.1rem; }
+  .rate p { min-width: 3.1rem; text-align: right; font-size: 1rem; }
   .rate p::after { content: none; }
   .rate svg { display: none; }
 
@@ -349,8 +378,10 @@ footer a { color: var(--gold); }
   .tools { grid-column: 1 / -1; }
   .top > img { width: 4.2rem; height: 4.2rem; }
   .top h1 { font-size: 1.45rem; }
-  .top .now { font-size: 2.55rem; }
-  .top .now img { width: 2.1rem; height: 2.1rem; }
+  .top .now { font-size: 2.35rem; gap: 0.4rem; }
+  .top .now .code { font-size: 1.35rem; }
+  .top .now img { width: 1.95rem; height: 1.95rem; }
+  .top .now small { font-size: 1.05rem; margin-left: 0.1rem; }
   .chart { padding: 1rem 0.7rem 0.5rem; }
   .chart svg { height: 17rem; }
   .facts.three { grid-template-columns: 1fr; gap: 0.5rem; }

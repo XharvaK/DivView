@@ -4,6 +4,8 @@ export const ANCHOR_IDS = {
   CHAOS: "Metadata/Items/Currency/CurrencyRerollRare",
 } as const;
 
+export const PAIR_DIV_CHAOS_ID = "Pair/DivineInChaos";
+
 export type AnchorId = (typeof ANCHOR_IDS)[keyof typeof ANCHOR_IDS];
 
 export const ANCHOR_LIST: readonly AnchorId[] = [

@@ -12,7 +12,7 @@ import {
 import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
-import { ANCHOR_IDS, type RawHourResponse, type RawMarketRecord } from "../shared/types.ts";
+import { ANCHOR_IDS, PAIR_DIV_CHAOS_ID, type RawHourResponse, type RawMarketRecord } from "../shared/types.ts";
 import { checkStoredData } from "./check-data.ts";
 import { ITEMS_OUT_PATH, LEAGUES, PHASE1_META_PATH, RAW_GGG_DIR } from "./config.ts";
 import {
@@ -212,6 +212,19 @@ test("48-hour catch-up (SC + HC) crosses 2 UTC midnights cleanly and reports IO"
   assert.ok(latest.anchors.divEx.c24 !== null, "Expected 24h change on divEx anchor");
   assert.ok(latest.movers.up.length > 0, "Expected populated Rising movers");
   assert.ok(latest.movers.down.length > 0, "Expected populated Falling movers");
+  assert.ok(latest.items.every((it) => it.s.length > 0), "Expected slug on every item");
+
+  const todayCurr = decodeDocPayload<TodayCategoryPayload>(
+    (await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data(),
+  );
+  assert.ok(todayCurr !== null && todayCurr.items[PAIR_DIV_CHAOS_ID] !== undefined, "Expected direct Div->Cha rate in today");
+  const latestPairRate = todayCurr.items[PAIR_DIV_CHAOS_ID][String(latest.hourId)]?.[0] ?? null;
+  assert.equal(latestPairRate, latest.anchors.divC.p);
+
+  const histPair = decodeDocPayload<HistoryMonthPayload>(
+    (await adminDb.doc("history/conquerors-of-wraeclast_Pair_DivineInChaos_2026-12").get()).data(),
+  );
+  assert.ok(histPair !== null && Object.keys(histPair.hours).length >= 24, "Expected direct Div->Cha rate in history");
 });
 
 test("halfway crash during daily flush recovers idempotently on next run", async () => {

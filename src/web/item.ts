@@ -1,7 +1,9 @@
 import "./styles.css";
+import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
 import { renderPriceChart, type ChartPoint, type CompareSeries } from "./chart.ts";
 import { fetchDaily, fetchHistoryMonth, fetchLatest, fetchTodayCategory } from "./firestore-client.ts";
 import {
+  ORB_CODES,
   ORB_IDS,
   ORB_NAMES,
   changeHtml,
@@ -45,11 +47,13 @@ interface RawSeriesData {
 
 const params = new URLSearchParams(location.search);
 let league: LeagueKey = getQueryLeague();
-let itemId: string = params.get("id") || DEFAULT_ITEM_ID;
+let itemParam: string = params.get("item") || "";
+let legacyIdParam: string = params.get("id") || "";
+let itemId: string = legacyIdParam || DEFAULT_ITEM_ID;
 let unit: UnitKey | null = parseUnit(params.get("unit"));
 let span: SpanKey = parseSpan(params.get("span"));
 let showLog = params.get("log") === "1";
-let compareIds: string[] = (params.get("cmp") || "")
+let compareTokens: string[] = (params.get("cmp") || "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean)
@@ -58,7 +62,7 @@ let compareIds: string[] = (params.get("cmp") || "")
 let latestData: LatestDocPayload | null = null;
 const todayCache = new Map<CategoryName, Promise<Record<string, Record<string, HourTuple>>>>();
 const seriesCache = new Map<string, Promise<RawSeriesData>>();
-let anchorRates: { divEx: RawSeriesData; chaosEx: RawSeriesData } | null = null;
+let anchorRates: { divEx: RawSeriesData; chaosEx: RawSeriesData; divC: RawSeriesData } | null = null;
 let moreOpen = false;
 
 function parseUnit(raw: string | null): UnitKey | null {
@@ -70,14 +74,35 @@ function parseSpan(raw: string | null): SpanKey {
   return "48";
 }
 
+function resolveItemFromLatest(
+  data: LatestDocPayload,
+  slugOrId: string,
+): CompactItemLatest | undefined {
+  return (
+    data.items.find((it) => it.s === slugOrId) ??
+    data.items.find((it) => it.id === slugOrId)
+  );
+}
+
 function syncUrl(): void {
   const q = new URLSearchParams();
   if (league !== "sc") q.set("league", league);
-  q.set("id", itemId);
+  const currentSlug = latestData?.items.find((it) => it.id === itemId)?.s;
+  if (currentSlug) {
+    q.set("item", currentSlug);
+  } else {
+    q.set("id", itemId);
+  }
   if (unit) q.set("unit", unit);
   if (span !== "48") q.set("span", span);
   if (showLog) q.set("log", "1");
-  if (compareIds.length > 0) q.set("cmp", compareIds.join(","));
+  if (compareTokens.length > 0) {
+    const cmpSlugs = compareTokens.map((tok) => {
+      const hit = latestData?.items.find((it) => it.id === tok || it.s === tok);
+      return hit?.s ?? tok;
+    });
+    q.set("cmp", cmpSlugs.join(","));
+  }
   history.replaceState(null, "", `item.html?${q.toString()}`);
 }
 
@@ -103,16 +128,19 @@ function getTodayCategory(cat: CategoryName): Promise<Record<string, Record<stri
   return p;
 }
 
-async function loadItemSeries(item: CompactItemLatest, latestHourId: number): Promise<RawSeriesData> {
-  const key = `${league}:${item.id}:${span}`;
+async function loadSeriesById(
+  id: string,
+  catName: CategoryName,
+  latestHourId: number,
+): Promise<RawSeriesData> {
+  const key = `${league}:${id}:${span}`;
   const cached = seriesCache.get(key);
   if (cached) return cached;
 
   const task = (async (): Promise<RawSeriesData> => {
     const hours = new Map<number, HourTuple>();
     const days = new Map<string, DailyTuple>();
-    const slug = itemDocSlug(item.id);
-    const catName = CATEGORY_NAMES[item.cat] ?? "currency";
+    const slug = itemDocSlug(id);
 
     if (span === "league") {
       const d = await fetchDaily(league, slug);
@@ -137,7 +165,7 @@ async function loadItemSeries(item: CompactItemLatest, latestHourId: number): Pr
         if (Number.isFinite(hId)) hours.set(hId, tuple);
       }
     }
-    const todayHours = todayItems[item.id];
+    const todayHours = todayItems[id];
     if (todayHours) {
       for (const [hKey, tuple] of Object.entries(todayHours)) {
         const hId = Number(hKey);
@@ -149,6 +177,10 @@ async function loadItemSeries(item: CompactItemLatest, latestHourId: number): Pr
 
   seriesCache.set(key, task);
   return task;
+}
+
+async function loadItemSeries(item: CompactItemLatest, latestHourId: number): Promise<RawSeriesData> {
+  return loadSeriesById(item.id, CATEGORY_NAMES[item.cat] ?? "currency", latestHourId);
 }
 
 function convertExToUnit(
@@ -204,7 +236,15 @@ function buildPoints(
   data: RawSeriesData,
   targetUnit: UnitKey,
   latestHourId: number,
+  directMode: "normal" | "divC" | "chaosDiv" = "normal",
 ): ChartPoint[] {
+  const applyMode = (rawVal: number | null, tsKey: number | string, isDaily: boolean): number | null => {
+    if (rawVal === null || !Number.isFinite(rawVal) || rawVal <= 0) return null;
+    if (directMode === "divC") return rawVal;
+    if (directMode === "chaosDiv") return 1 / rawVal;
+    return convertExToUnit(rawVal, targetUnit, tsKey, isDaily);
+  };
+
   if (span === "league") {
     const keys = [...data.days.keys()].sort();
     return keys.map((dayUtc) => {
@@ -213,7 +253,7 @@ function buildPoints(
         tsSec: Math.floor(Date.parse(`${dayUtc}T12:00:00Z`) / 1000),
         labelShort: shortDayLabel(dayUtc),
         labelFull: shortDayLabel(dayUtc),
-        value: convertExToUnit(tuple[1], targetUnit, dayUtc, true),
+        value: applyMode(tuple[1], dayUtc, true),
         volDiv: tuple[2],
         trust: tuple[4] > 0 ? 2 : tuple[1] !== null ? 1 : 0,
         unusual: false,
@@ -236,7 +276,7 @@ function buildPoints(
       tsSec: h,
       labelShort: shortHourLabel(h),
       labelFull: fullHourLabel(h),
-      value: convertExToUnit(pEx, targetUnit, h, false),
+      value: applyMode(pEx, h, false),
       volDiv: tuple ? tuple[1] : 0,
       trust: tuple ? tuple[3] : 0,
       unusual: isUnusual,
@@ -292,18 +332,36 @@ function renderItemNote(item: CompactItemLatest): void {
   el.textContent = "";
 }
 
+async function ensureAnchorRates(data: LatestDocPayload): Promise<void> {
+  const byId = new Map(data.items.map((it) => [it.id, it]));
+  const divItem = byId.get(ORB_IDS.div);
+  const chaosItem = byId.get(ORB_IDS.chaos);
+  if (divItem && chaosItem) {
+    const [divEx, chaosEx, divC] = await Promise.all([
+      loadItemSeries(divItem, data.hourId),
+      loadItemSeries(chaosItem, data.hourId),
+      loadSeriesById(PAIR_DIV_CHAOS_ID, "currency", data.hourId),
+    ]);
+    anchorRates = { divEx, chaosEx, divC };
+  }
+}
+
 async function draw(): Promise<void> {
   if (!latestData) return;
   const byId = new Map(latestData.items.map((it) => [it.id, it]));
-  let item = byId.get(itemId);
+  let item = itemParam
+    ? resolveItemFromLatest(latestData, itemParam)
+    : byId.get(itemId);
   if (!item) {
     item =
       byId.get(DEFAULT_ITEM_ID) ??
       latestData.items.find((it) => it.t === "s" && it.id !== ORB_IDS.ex && it.id !== ORB_IDS.div && it.id !== ORB_IDS.chaos) ??
       latestData.items[0];
     if (!item) return;
-    itemId = item.id;
   }
+  itemId = item.id;
+  itemParam = item.s;
+
   const activeUnit: UnitKey = unit ?? unitOfItem(item);
   if (item.id === ORB_IDS.div && activeUnit === "div") unit = "ex";
   if (item.id === ORB_IDS.chaos && activeUnit === "chaos") unit = "ex";
@@ -312,12 +370,26 @@ async function draw(): Promise<void> {
   document.title = `${item.n} · DivView`;
   renderItemNote(item);
 
-  const mainSeries = await loadItemSeries(item, latestData.hourId);
-  const points = buildPoints(mainSeries, finalUnit, latestData.hourId);
+  await ensureAnchorRates(latestData);
+
+  const directMode: "normal" | "divC" | "chaosDiv" =
+    item.id === ORB_IDS.div && finalUnit === "chaos" && anchorRates && (anchorRates.divC.hours.size > 0 || anchorRates.divC.days.size > 0)
+      ? "divC"
+      : item.id === ORB_IDS.chaos && finalUnit === "div" && anchorRates && (anchorRates.divC.hours.size > 0 || anchorRates.divC.days.size > 0)
+        ? "chaosDiv"
+        : "normal";
+
+  const mainSeries =
+    directMode === "normal"
+      ? await loadItemSeries(item, latestData.hourId)
+      : anchorRates!.divC;
+  const points = buildPoints(mainSeries, finalUnit, latestData.hourId, directMode);
 
   const compareSeries: CompareSeries[] = [];
-  const validCompareIds = compareIds.filter((cid) => cid !== item!.id && byId.has(cid));
-  compareIds = validCompareIds;
+  const validCompareIds = compareTokens
+    .map((tok) => resolveItemFromLatest(latestData!, tok)?.id)
+    .filter((cid): cid is string => cid !== undefined && cid !== item!.id && byId.has(cid));
+  compareTokens = validCompareIds.map((cid) => byId.get(cid)!.s);
   if (validCompareIds.length > 0) {
     const colors = ["var(--gold)", "var(--cmp2)", "var(--cmp3)"];
     compareSeries.push({
@@ -345,21 +417,30 @@ async function draw(): Promise<void> {
 
   const isGapNow = item.t === "g";
   const isFewNow = item.t === "t";
-  const headPrice =
+  let headPrice: number | null =
     finalUnit === "div" ? item.pDiv : finalUnit === "chaos" ? item.pC : item.pEx;
+  let headChange: number | null = isGapNow ? null : item.c24;
+  if (item.id === ORB_IDS.div && finalUnit === "chaos" && latestData.anchors.divC.p !== null) {
+    headPrice = latestData.anchors.divC.p;
+    headChange = latestData.anchors.divC.c24;
+  } else if (item.id === ORB_IDS.chaos && finalUnit === "div" && latestData.anchors.divC.p !== null && latestData.anchors.divC.p > 0) {
+    headPrice = 1 / latestData.anchors.divC.p;
+  }
   const nowClass = isGapNow ? "is-none" : isFewNow ? "is-few" : "";
   const numClass = isGapNow || isFewNow ? "num-main" : "leaf";
 
   const pickerOptions = [...latestData.items]
     .filter((it) => it.id !== item!.id && !validCompareIds.includes(it.id))
     .sort((a, b) => a.n.localeCompare(b.n))
-    .map((it) => `<option value="${esc(it.id)}">${esc(it.n)}</option>`)
+    .map((it) => `<option value="${esc(it.s)}">${esc(it.n)}</option>`)
     .join("");
 
   const cmpTags = validCompareIds
     .map((cid) => {
-      const cName = byId.get(cid)?.n ?? cid;
-      return `<span class="cmp-tag">${esc(cName)}<button type="button" data-rm-cmp="${esc(cid)}" aria-label="Remove ${esc(cName)}">×</button></span>`;
+      const cItem = byId.get(cid);
+      const cName = cItem?.n ?? cid;
+      const cSlug = cItem?.s ?? cid;
+      return `<span class="cmp-tag">${esc(cName)}<button type="button" data-rm-cmp="${esc(cSlug)}" aria-label="Remove ${esc(cName)}">×</button></span>`;
     })
     .join("");
 
@@ -371,7 +452,8 @@ async function draw(): Promise<void> {
         <div class="now ${nowClass}">
           <span class="${numClass}">${fmtNum(headPrice)}</span>
           ${iconHtml(ORB_IDS[finalUnit], ORB_NAMES[finalUnit])}
-          ${changeHtml(isGapNow ? null : item.c24, "small")}
+          <span class="code">${ORB_CODES[finalUnit]}</span>
+          ${changeHtml(headChange, "small")}
         </div>
       </div>
       <div class="tools">
@@ -386,11 +468,6 @@ async function draw(): Promise<void> {
           <label class="more-row${validCompareIds.length > 0 ? " is-disabled" : ""}">
             <span>Log scale</span>
             <input type="checkbox" id="opt-log"${showLog ? " checked" : ""}${validCompareIds.length > 0 ? " disabled" : ""} />
-          </label>
-          <label class="more-row is-disabled" title="Hourly high and low are not stored in the compact history yet.">
-            <span>High &amp; low</span>
-            <span class="more-hint">not stored yet</span>
-            <input type="checkbox" disabled />
           </label>
           <div style="display:flex;flex-direction:column;gap:0.4rem">
             <span style="font-size:0.94rem;color:var(--soft)">Compare (up to 3 total)</span>
@@ -430,15 +507,15 @@ async function draw(): Promise<void> {
     });
     topEl.querySelector("#cmp-add")?.addEventListener("change", (e) => {
       const val = (e.target as HTMLSelectElement).value;
-      if (!val || compareIds.length >= 2 || compareIds.includes(val)) return;
-      compareIds = [...compareIds, val];
+      if (!val || compareTokens.length >= 2 || compareTokens.includes(val)) return;
+      compareTokens = [...compareTokens, val];
       syncUrl();
       void draw();
     });
     topEl.querySelectorAll<HTMLButtonElement>("[data-rm-cmp]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const rm = btn.dataset["rmCmp"];
-        compareIds = compareIds.filter((c) => c !== rm);
+        compareTokens = compareTokens.filter((c) => c !== rm);
         syncUrl();
         void draw();
       });
@@ -527,16 +604,6 @@ async function init(): Promise<void> {
         void init();
       },
     });
-    const byId = new Map(latestData.items.map((it) => [it.id, it]));
-    const divItem = byId.get(ORB_IDS.div);
-    const chaosItem = byId.get(ORB_IDS.chaos);
-    if (divItem && chaosItem) {
-      const [divEx, chaosEx] = await Promise.all([
-        loadItemSeries(divItem, latestData.hourId),
-        loadItemSeries(chaosItem, latestData.hourId),
-      ]);
-      anchorRates = { divEx, chaosEx };
-    }
     await draw();
   } catch (err) {
     if (topEl) {

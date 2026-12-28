@@ -1,4 +1,5 @@
 import { gunzipSync, gzipSync } from "node:zlib";
+import { buildSlugMap } from "../shared/slugs.ts";
 import {
   ANCHOR_IDS,
   type AnchorId,
@@ -44,6 +45,7 @@ export interface ItemMeta {
 // Item sparklines dropped (Design C does not draw them on start-page rows).
 export interface CompactItemLatest {
   id: string;
+  s: string; // unique URL slug
   n: string; // display name
   cat: number; // CATEGORY_TO_CODE
   pEx: number | null;
@@ -332,11 +334,13 @@ export function buildLatestPayload(
   let gapCount = 0;
   let unusual = 0;
 
+  const slugMap = buildSlugMap(itemsMeta);
   for (const id of [...allIds].sort()) {
     const it = latest.items[id];
     const gap = latest.gaps[id];
     const meta = itemsMeta[id];
     const name = meta?.name ?? id;
+    const slug = slugMap[id] ?? id.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const cat = CATEGORY_TO_CODE[classifyCategory(id, meta?.itemClass)];
     if (it) {
       const p24 = prev24?.items[id];
@@ -358,6 +362,7 @@ export function buildLatestPayload(
       }
       const row: CompactItemLatest = {
         id,
+        s: slug,
         n: name,
         cat,
         pEx: roundSig(it.priceInExalted, 5),
@@ -376,6 +381,7 @@ export function buildLatestPayload(
       if (!ANCHOR_SET.has(id)) gapCount++;
       const row: CompactItemLatest = {
         id,
+        s: slug,
         n: name,
         cat,
         pEx: roundSig(gap.lastKnown?.priceInExalted ?? null, 5),
