@@ -216,7 +216,7 @@ test("48-hour catch-up (SC + HC) crosses 2 UTC midnights cleanly and reports IO"
 
   const list = (await adminDb.doc("latest/conquerors-of-wraeclast-prices").get()).data();
   assert.equal(list?.hourId, latest.hourId, "Expected the plain price list to be of the same hour");
-  assert.ok(latest.items.every((it) => (list?.text as string).includes(`\n${it.n} | `)), "Expected every item in the plain price list");
+  assert.ok(latest.items.every((it) => (list?.text as string).includes(`\n${it.n}|`)), "Expected every item in the plain price list");
 
   const todayCurr = decodeDocPayload<TodayCategoryPayload>(
     (await adminDb.doc("today/conquerors-of-wraeclast_currency").get()).data(),

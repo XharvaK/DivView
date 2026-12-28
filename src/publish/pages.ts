@@ -80,7 +80,7 @@ function trustText(it: CompactItemLatest): string {
   const note = trustNote(it);
   if (note === "ok") return `${it.u} traded in that hour.`;
   if (note === "unusual") return "This price is unusual: more than 5 times away from its own 24-hour median. Do not rely on it.";
-  if (note === "few trades") return `Only few trades in that hour (${it.u} traded), so this price can jump.`;
+  if (note === "few") return `Only few trades in that hour (${it.u} traded), so this price can jump.`;
   return it.age === undefined ? "It was not traded in that hour." : `It was not traded in that hour. This price is ${it.age} hours old.`;
 }
 
@@ -191,7 +191,7 @@ function guide(): string {
 
 ## Get the current prices
 
-Open one address and read the text in \`fields.text.stringValue\` (JSON). It lists every item of the league with its price in Exalted, Divine and Chaos Orbs, the 24 hour change, how many were traded and how far the price can be trusted.
+Open one address and read the text in \`fields.text.stringValue\` (JSON). It lists every item of the league with its price in Exalted, Divine and Chaos Orbs, the 24 hour change and how far the price can be trusted.
 
 - [${leagueLabel("sc")}](${listUrl("sc")}): use this one unless the player says Hardcore
 - [${leagueLabel("hc")}](${listUrl("hc")})
@@ -203,7 +203,7 @@ The website itself needs JavaScript, so read the prices from the addresses above
 - A price is for 1 item. Multiply it by the stack size.
 - Say which hour the prices are from. It is in the third line of the list.
 - A price is the average of the trades of one finished hour, not a live offer. An instant trade in the game usually costs a little more or pays a little less.
-- Mention it when the trust column says "few trades", "no trades" or "unusual". Such prices can be far off.
+- Mention it when the last column says "few" (few trades), "none" (no trades, old price) or "unusual". Such prices can be far off.
 - An item that is not in the list has no price here. Say so and do not guess. Rare and unique gear is not sold on the Currency Exchange.
 - Match names exactly: "Chaos Orb", "Greater Chaos Orb" and "Perfect Chaos Orb" are three different items.
 

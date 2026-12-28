@@ -13,16 +13,18 @@ const data = (items: ListedItem[], league = "Conquerors of Wraeclast"): ListedPr
   anchors: { divEx: quote(371.11), chaosEx: quote(19.695), divC: quote(19.71) },
   items,
 });
-const rows = (text: string): string[] => text.split("\n").filter((l) => l.includes(" | ") && !l.startsWith("Item |"));
+const rows = (text: string): string[] => text.split("\n").filter((l) => l.includes("|") && !l.startsWith("Item|"));
 
-test("prices keep four digits and never turn into 1e-7", () => {
+test("prices keep the digits that matter and never turn into 1e-7", () => {
   assert.equal(plainPrice(1117954.4), "1117954");
   assert.equal(plainPrice(371.11), "371.1");
+  assert.equal(plainPrice(19.695, 3), "19.7");
+  assert.equal(plainPrice(371.11, 3), "371");
   assert.equal(plainPrice(100), "100");
   assert.equal(plainPrice(20), "20");
   assert.equal(plainPrice(1), "1");
-  assert.equal(plainPrice(0.0507469), "0.05075");
-  assert.equal(plainPrice(0.0000001234), "0.0000001234");
+  assert.equal(plainPrice(0.0507469), "0.0507");
+  assert.equal(plainPrice(0.0000001234), "0.000000123");
   assert.equal(plainPrice(999.96), "1000");
   assert.equal(plainPrice(null), "?");
   assert.equal(plainPrice(0), "?");
@@ -48,10 +50,10 @@ test("the dearest item of a category comes first, with its trust in words", () =
   );
   const runes = rows(text.slice(text.indexOf("## Runes")));
   assert.deepEqual(runes, [
-    "Dear Rune | 19.7 | 0.05075 | 1 | +2% | 11 | few trades",
-    "Odd Rune | 9 | 0.0027 | 0.05 | 0% | 5 | unusual",
-    "Old Rune | 3 | 0.0027 | 0.05 | ? | 0 | no trades, price is 5 h old",
-    "Cheap Rune | 0.5 | 0.0027 | 0.05 | -50% | 5 | few trades",
+    "Dear Rune|19.7|0.0507|1|+2%|few",
+    "Odd Rune|9|0.0027|0.05|0%|unusual",
+    "Old Rune|3|0.0027|0.05|?|none 5h",
+    "Cheap Rune|0.5|0.0027|0.05|-50%|few",
   ]);
   assert.ok(text.indexOf("## Currency") < text.indexOf("## Runes"));
   assert.ok(!text.includes("## Gems"), "empty categories are left out");
@@ -64,10 +66,17 @@ test("every item is listed once, also one of an unknown category", () => {
 
 test("Divine in Chaos uses their own market, as on the website", () => {
   const text = priceListText(data([item("Divine Orb", { id: ANCHOR_IDS.DIVINE, cat: 0, pEx: 371.11, pDiv: 1, pC: 18.84 })]));
-  assert.ok(text.includes("Divine Orb | 371.1 | 1 | 19.71 |"));
+  assert.ok(text.includes("Divine Orb|371|1|19.7|"));
 });
 
 test("says which league it is", () => {
   assert.ok(priceListText(data([])).includes("(Softcore)"));
   assert.ok(priceListText(data([], "HC Conquerors of Wraeclast")).includes("(Hardcore)"));
+});
+
+test("700 items stay below the length at which many assistants stop reading", () => {
+  const items = Array.from({ length: 700 }, (_, i) =>
+    item(`Quite Ordinary Rune ${i}`, { cat: i % 6, pEx: 12.34 + i, pDiv: 0.03321, pC: 0.6262, c24: -12, u: 4321, t: "t" }),
+  );
+  assert.ok(JSON.stringify(priceListText(data(items))).length < 39_000);
 });
