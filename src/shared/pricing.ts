@@ -12,10 +12,19 @@ import {
   type TrustThresholds,
 } from "./types.ts";
 
-// Placeholder until calibrated from Phase 1 empirical reliability curves.
-export const DEFAULT_TRUST_THRESHOLDS: TrustThresholds = {
-  solidMinVolDiv: 5,
+// Calibrated from Phase 1 empirical marginal h2h curves (target: median <= 6.5%, p90 <= 20%).
+export const LEAGUE_TRUST_THRESHOLDS: Readonly<Record<string, TrustThresholds>> = {
+  "Conquerors of Wraeclast": { solidMinVolDiv: 60 },
+  "HC Conquerors of Wraeclast": { solidMinVolDiv: 25 },
 };
+
+export const DEFAULT_TRUST_THRESHOLDS: TrustThresholds = {
+  solidMinVolDiv: 60,
+};
+
+export function getTrustThresholds(league: string): TrustThresholds {
+  return LEAGUE_TRUST_THRESHOLDS[league] ?? DEFAULT_TRUST_THRESHOLDS;
+}
 
 const ANCHOR_SET: ReadonlySet<string> = new Set<string>(ANCHOR_LIST);
 
