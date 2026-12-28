@@ -20,6 +20,7 @@ import {
 import {
   CATEGORY_LABELS,
   CATEGORY_NAMES,
+  VISIBLE_CATEGORIES,
   type CategoryName,
   type CompactItemLatest,
   type LatestDocPayload,
@@ -42,28 +43,35 @@ const LIST_ICONS = {
 
 type FilterCat = CategoryName | "all";
 
+const DEFAULT_ROW_LIMIT = 60;
 let league: LeagueKey = getQueryLeague();
 let activeCat: FilterCat = parseCatQuery();
 let searchQuery = new URLSearchParams(location.search).get("q") ?? "";
 let activeTab = 0;
+let showAll = false;
 let currentData: LatestDocPayload | null = null;
 const forceLate = new URLSearchParams(location.search).has("late");
 const testRateRaw = new URLSearchParams(location.search).get("testrate");
 const testRate = testRateRaw && Number.isFinite(Number(testRateRaw)) ? Number(testRateRaw) : null;
 
+function effectiveCategory(item: CompactItemLatest): CategoryName {
+  if (item.id.includes("Logbook")) return "fragments";
+  return CATEGORY_NAMES[item.cat] ?? "other";
+}
+
 function parseCatQuery(): FilterCat {
   const raw = new URLSearchParams(location.search).get("cat");
-  if (raw === "all") return "all";
-  if (raw && (CATEGORY_NAMES as readonly string[]).includes(raw)) {
+  if (!raw || raw === "all" || raw === "other") return "all";
+  if ((VISIBLE_CATEGORIES as readonly string[]).includes(raw)) {
     return raw as CategoryName;
   }
-  return "currency";
+  return "all";
 }
 
 function syncUrl(): void {
   const q = new URLSearchParams();
   if (league !== "sc") q.set("league", league);
-  if (activeCat !== "currency") q.set("cat", activeCat);
+  if (activeCat !== "all") q.set("cat", activeCat);
   if (searchQuery.trim()) q.set("q", searchQuery.trim());
   if (forceLate) q.set("late", "1");
   if (testRate !== null) q.set("testrate", String(testRate));
@@ -206,36 +214,39 @@ function renderCategories(data: LatestDocPayload): void {
   if (!catsEl) return;
   const nonAnchors = data.items.filter((it) => !ANCHOR_ID_SET.has(it.id));
 
-  const byCat = new Map<number, CompactItemLatest[]>();
+  const byCat = new Map<CategoryName, CompactItemLatest[]>();
   for (const it of nonAnchors) {
-    const list = byCat.get(it.cat) ?? [];
+    const cat = effectiveCategory(it);
+    const list = byCat.get(cat) ?? [];
     list.push(it);
-    byCat.set(it.cat, list);
+    byCat.set(cat, list);
   }
 
-  const available = CATEGORY_NAMES.filter((name, idx) => (byCat.get(idx)?.length ?? 0) > 0);
+  const available = VISIBLE_CATEGORIES.filter((name) => (byCat.get(name)?.length ?? 0) > 0);
   if (activeCat !== "all" && !available.includes(activeCat)) {
-    activeCat = available[0] ?? "all";
+    activeCat = "all";
   }
 
-  const buttons = available.map((name) => {
-    const idx = CATEGORY_NAMES.indexOf(name);
-    const list = [...(byCat.get(idx) ?? [])].sort((a, b) => b.vDiv - a.vDiv);
+  const buttons: string[] = [
+    `<button type="button" class="cat-btn cat-all-txt" data-cat="all" aria-pressed="${activeCat === "all"}" aria-label="All items" title="All items">All</button>`,
+  ];
+  for (const name of available) {
+    const list = [...(byCat.get(name) ?? [])].sort((a, b) => b.vDiv - a.vDiv);
     const rep = list[0];
     const label = CATEGORY_LABELS[name];
-    return `<button type="button" class="cat-btn" data-cat="${name}" aria-pressed="${activeCat === name}" aria-label="${esc(label)}" title="${esc(label)}">${rep ? iconHtml(rep.id, "") : esc(label.slice(0, 1))}</button>`;
-  });
-  buttons.push(
-    `<button type="button" class="cat-btn cat-all-txt" data-cat="all" aria-pressed="${activeCat === "all"}" aria-label="Everything" title="Everything">All</button>`,
-  );
+    buttons.push(
+      `<button type="button" class="cat-btn" data-cat="${name}" aria-pressed="${activeCat === name}" aria-label="${esc(label)}" title="${esc(label)}">${rep ? iconHtml(rep.id, "") : esc(label.slice(0, 1))}</button>`,
+    );
+  }
   catsEl.innerHTML = buttons.join("");
 
   catsEl.onclick = (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-cat]");
     if (!btn) return;
-    const next = (btn.dataset["cat"] ?? "currency") as FilterCat;
+    const next = (btn.dataset["cat"] ?? "all") as FilterCat;
     if (next === activeCat) return;
     activeCat = next;
+    showAll = false;
     syncUrl();
     catsEl.querySelectorAll<HTMLButtonElement>("[data-cat]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset["cat"] === activeCat));
@@ -251,13 +262,14 @@ function renderGrid(data: LatestDocPayload): void {
 
   headingEl.textContent = CATEGORY_LABELS[activeCat];
   const q = searchQuery.trim().toLowerCase();
-  const catCode = activeCat === "all" ? null : CATEGORY_NAMES.indexOf(activeCat);
 
   const trustRank = (t: CompactItemLatest["t"]) => (t === "s" ? 0 : t === "t" ? 1 : 2);
   const filtered = data.items
     .filter((it) => !ANCHOR_ID_SET.has(it.id))
-    .filter((it) => (catCode === null ? true : it.cat === catCode))
-    .filter((it) => (q ? it.n.toLowerCase().includes(q) : true))
+    .filter((it) => {
+      if (q) return it.n.toLowerCase().includes(q);
+      return activeCat === "all" ? true : effectiveCategory(it) === activeCat;
+    })
     .sort((a, b) => trustRank(a.t) - trustRank(b.t) || b.vDiv - a.vDiv || a.n.localeCompare(b.n));
 
   if (filtered.length === 0) {
@@ -267,7 +279,19 @@ function renderGrid(data: LatestDocPayload): void {
     return;
   }
 
-  gridEl.innerHTML = filtered.map((it) => rowHtml(it, true)).join("");
+  const truncated = !showAll && filtered.length > DEFAULT_ROW_LIMIT;
+  const visible = truncated ? filtered.slice(0, DEFAULT_ROW_LIMIT) : filtered;
+  const btnHtml = truncated
+    ? `<button type="button" class="show-all" id="show-all-btn">Show all (${filtered.length})</button>`
+    : "";
+  gridEl.innerHTML = visible.map((it) => rowHtml(it, true)).join("") + btnHtml;
+
+  if (truncated) {
+    document.getElementById("show-all-btn")?.addEventListener("click", () => {
+      showAll = true;
+      renderGrid(data);
+    });
+  }
 }
 
 function renderLateNote(latestHourId: number): void {
@@ -314,6 +338,7 @@ async function load(bypassCache = false): Promise<void> {
     forceLate,
     onLeague: (next) => {
       league = next;
+      showAll = false;
       currentData = null;
       syncUrl();
       void load();
@@ -330,6 +355,7 @@ async function load(bypassCache = false): Promise<void> {
       forceLate,
       onLeague: (next) => {
         league = next;
+        showAll = false;
         currentData = null;
         syncUrl();
         void load();
@@ -353,6 +379,7 @@ if (searchInput) {
   searchInput.value = searchQuery;
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value;
+    showAll = false;
     syncUrl();
     if (currentData) renderGrid(currentData);
   });

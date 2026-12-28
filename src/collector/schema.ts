@@ -194,7 +194,9 @@ export function classifyCategory(itemId: string, itemClass = ""): ItemCategory {
     itemClass === "MapFragment" ||
     itemClass === "Breachstone" ||
     itemClass === "PinnacleKeyStackable" ||
-    itemClass === "VaultKey"
+    itemClass === "VaultKey" ||
+    itemClass === "ExpeditionLogbook" ||
+    itemId.includes("Logbook")
   ) {
     return "fragments";
   }

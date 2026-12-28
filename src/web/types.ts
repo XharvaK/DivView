@@ -19,15 +19,24 @@ export const CATEGORY_NAMES: readonly CategoryName[] = [
   "other",
 ];
 
+export const VISIBLE_CATEGORIES: readonly CategoryName[] = [
+  "currency",
+  "omens",
+  "essences",
+  "soulcores",
+  "fragments",
+  "gems",
+];
+
 export const CATEGORY_LABELS: Readonly<Record<CategoryName | "all", string>> = {
-  currency: "All orbs",
+  currency: "Currency",
   omens: "Omens",
   essences: "Essences",
   soulcores: "Soul cores",
   fragments: "Fragments",
   gems: "Gems",
-  other: "Other",
-  all: "Everything",
+  other: "All items",
+  all: "All items",
 };
 
 export interface CompactItemLatest {
