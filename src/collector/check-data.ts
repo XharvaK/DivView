@@ -14,6 +14,7 @@ export interface IntegrityReport {
   missingHoursUnnoted: string[];
   zeroOrNegativePrices: string[];
   hoursChecked: number;
+  readsUsed: number;
 }
 
 export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
@@ -22,12 +23,16 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
   const zeroOrNegativePrices: string[] = [];
   const seenHoursAll = new Set<number>();
 
+  let readsUsed = 0;
+
   const metaSnap = await db.doc("meta/collector").get();
+  readsUsed += 1;
   const meta = (metaSnap.exists ? metaSnap.data() : {}) as Partial<CollectorMeta>;
   const notedGaps = new Set<number>((meta.gaps ?? []).map((g) => g.hourId));
 
   // Check latest docs
   const latestSnaps = await db.collection("latest").get();
+  readsUsed += latestSnaps.size;
   for (const doc of latestSnaps.docs) {
     const payload = decodeDocPayload<LatestDocPayload>(doc.data() as Record<string, unknown>);
     if (!payload) continue;
@@ -52,6 +57,7 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
 
   // Check today docs
   const todaySnaps = await db.collection("today").get();
+  readsUsed += todaySnaps.size;
   for (const doc of todaySnaps.docs) {
     const payload = decodeDocPayload<TodayCategoryPayload>(doc.data() as Record<string, unknown>);
     if (!payload) continue;
@@ -71,6 +77,7 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
 
   // Check history docs
   const histSnaps = await db.collection("history").get();
+  readsUsed += histSnaps.size;
   for (const doc of histSnaps.docs) {
     const payload = decodeDocPayload<HistoryMonthPayload>(doc.data() as Record<string, unknown>);
     if (!payload) continue;
@@ -88,6 +95,7 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
 
   // Check daily docs
   const dailySnaps = await db.collection("daily").get();
+  readsUsed += dailySnaps.size;
   for (const doc of dailySnaps.docs) {
     const payload = decodeDocPayload<DailyItemPayload>(doc.data() as Record<string, unknown>);
     if (!payload) continue;
@@ -118,5 +126,6 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
     missingHoursUnnoted,
     zeroOrNegativePrices,
     hoursChecked: seenHoursAll.size,
+    readsUsed,
   };
 }

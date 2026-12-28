@@ -14,7 +14,7 @@ Runs completely on the **Firebase Spark (free, no card)** plan using keyless OID
 Open [Google Cloud Shell](https://shell.cloud.google.com/) in your browser, set `PROJECT_ID` to your Firebase project ID, and run:
 
 ```bash
-PROJECT_ID="your-firebase-project-id"
+PROJECT_ID="divview-poe2"
 REPO="XharvaK/DivView"
 POOL="github-pool"
 PROVIDER="github-provider"

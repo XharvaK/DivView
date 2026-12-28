@@ -8,10 +8,8 @@ import {
   type TodayCategoryPayload,
 } from "./types.ts";
 
-const PROJECT_ID =
-  (import.meta.env["VITE_FIREBASE_PROJECT_ID"] as string | undefined) || "demo-divview";
-const EMULATOR_HOST =
-  (import.meta.env["VITE_FIRESTORE_EMULATOR_HOST"] as string | undefined) || "";
+const PROJECT_ID = import.meta.env.VITE_FIREBASE_PROJECT_ID || "divview-poe2";
+const EMULATOR_HOST = import.meta.env.VITE_FIRESTORE_EMULATOR_HOST || "";
 
 function docUrl(path: string): string {
   const base = EMULATOR_HOST
