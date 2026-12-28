@@ -65,6 +65,25 @@ export interface AnchorRates {
   triangleGapPct: number | null;
 }
 
+export interface LastKnownPrice {
+  hourId: number;
+  ageHours: number;
+  priceInExalted: number | null;
+  priceInDivine: number | null;
+  priceInChaos: number | null;
+  sourceAnchor: AnchorId;
+}
+
+export interface ItemHourGap {
+  itemId: string;
+  selectedAnchor: AnchorId;
+  anchorChanged: boolean;
+  previousAnchor: AnchorId | null;
+  anchorVolume24hDiv: number;
+  altMarkets: MarketQuote[];
+  lastKnown: LastKnownPrice | null;
+}
+
 export interface ItemHourPrice {
   itemId: string;
   priceInExalted: number | null;
@@ -80,6 +99,9 @@ export interface ItemHourPrice {
   volumeInDivine: number | null;
   trust: TrustLevel;
   altMarkets: MarketQuote[];
+  anchorChanged: boolean;
+  previousAnchor: AnchorId | null;
+  anchorVolume24hDiv: number | null;
 }
 
 export interface HourLeagueSnapshot {
@@ -87,5 +109,6 @@ export interface HourLeagueSnapshot {
   league: string;
   anchors: AnchorRates;
   items: Record<string, ItemHourPrice>;
+  gaps: Record<string, ItemHourGap>;
   unpricedItems: string[];
 }

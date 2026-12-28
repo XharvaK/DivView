@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeLeagueHour, extractPairQuote, isPrivateLeague } from "./pricing.ts";
+import {
+  computeLeagueHour,
+  computeLeagueSeries,
+  extractPairQuote,
+  getTrustThresholds,
+  isPrivateLeague,
+} from "./pricing.ts";
 import { ANCHOR_IDS, type RawMarketRecord } from "./types.ts";
 
 const LEAGUE = "Conquerors of Wraeclast";
@@ -32,6 +38,38 @@ const REAL_DIV_EX_RECORD: RawMarketRecord = {
     [ANCHOR_IDS.EXALTED]: 305,
   },
 };
+
+function makeAnchors(divEx = 300, chaosEx = 15, divChaos = 20): RawMarketRecord[] {
+  return [
+    {
+      league: LEAGUE,
+      market_id: `${ANCHOR_IDS.DIVINE}|${ANCHOR_IDS.EXALTED}`,
+      market_pair: [ANCHOR_IDS.DIVINE, ANCHOR_IDS.EXALTED],
+      volume_traded: { [ANCHOR_IDS.DIVINE]: 1000, [ANCHOR_IDS.EXALTED]: 1000 * divEx },
+    },
+    {
+      league: LEAGUE,
+      market_id: `${ANCHOR_IDS.CHAOS}|${ANCHOR_IDS.EXALTED}`,
+      market_pair: [ANCHOR_IDS.CHAOS, ANCHOR_IDS.EXALTED],
+      volume_traded: { [ANCHOR_IDS.CHAOS]: 10000, [ANCHOR_IDS.EXALTED]: 10000 * chaosEx },
+    },
+    {
+      league: LEAGUE,
+      market_id: `${ANCHOR_IDS.DIVINE}|${ANCHOR_IDS.CHAOS}`,
+      market_pair: [ANCHOR_IDS.DIVINE, ANCHOR_IDS.CHAOS],
+      volume_traded: { [ANCHOR_IDS.DIVINE]: 1000, [ANCHOR_IDS.CHAOS]: 1000 * divChaos },
+    },
+  ];
+}
+
+function makePair(itemId: string, anchorId: string, itemVol: number, anchorVol: number): RawMarketRecord {
+  return {
+    league: LEAGUE,
+    market_id: `${itemId}|${anchorId}`,
+    market_pair: [itemId, anchorId],
+    volume_traded: { [itemId]: itemVol, [anchorId]: anchorVol },
+  };
+}
 
 test("real Divine/Exalted record yields 344.76 Exalted and sorts inverted ratio names", () => {
   const quote = extractPairQuote(
@@ -67,8 +105,8 @@ test("both directions of market_pair yield identical price, extremes, and volume
     ANCHOR_IDS.EXALTED,
   );
 
-  assert.ok(forwardQuote);
-  assert.ok(reverseQuote);
+  assert.ok(forwardQuote !== null);
+  assert.ok(reverseQuote !== null);
   assert.deepEqual(reverseQuote, forwardQuote);
 });
 
@@ -140,7 +178,7 @@ test("deep market against Divine beats thin absurd market against Exalted", () =
     1766926800,
     LEAGUE,
     [REAL_DIV_EX_RECORD, thinAbsurd, deepDivine],
-    { solidMinVolDiv: 10 },
+    { solidMinVolDiv: 25 },
   );
   const item = snapshot.items[TEST_ITEM];
   assert.ok(item !== undefined);
@@ -212,4 +250,127 @@ test("traded item without a direct anchor market is recorded in unpricedItems", 
   assert.equal(snapshot.items[nonAnchorA], undefined);
   assert.equal(snapshot.items[nonAnchorB], undefined);
   assert.deepEqual(snapshot.unpricedItems, [nonAnchorA, nonAnchorB]);
+});
+
+test("24h anchor uses trailing window only and never looks at future hours", () => {
+  const base = 1798400000;
+  const hours = [
+    // Hour 0: Chaos has 5 Div worth of trades (100 C = 5 Div at 20 C/Div).
+    {
+      hourId: base,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 100, 100)],
+    },
+    // Hour 1: 1-Div bulk trade appears, but Chaos still dominates 24h (5 Div vs 1 Div).
+    {
+      hourId: base + 3600,
+      markets: [
+        ...makeAnchors(),
+        makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 100, 100),
+        makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 1, 1),
+      ],
+    },
+    // Hour 2: huge Divine volume in the future relative to Hours 0 and 1.
+    {
+      hourId: base + 7200,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 50, 50)],
+    },
+  ];
+
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.anchorChanged, false);
+
+  // Hour 1 stays on Chaos (10 Div vs 1 Div) despite future Hour 2 having 50 Div on Divine.
+  assert.equal(snaps[1]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
+  assert.equal(snaps[1]?.items[TEST_ITEM]?.priceInExalted, 15);
+  assert.equal(snaps[1]?.items[TEST_ITEM]?.anchorChanged, false);
+
+  // Hour 2 flips to Divine (51 Div vs 10 Div) and records anchorChanged.
+  assert.equal(snaps[2]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.DIVINE);
+  assert.equal(snaps[2]?.items[TEST_ITEM]?.anchorChanged, true);
+  assert.equal(snaps[2]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.CHAOS);
+});
+
+test("missing trade in 24h anchor creates a gap with lastKnown age instead of jumping markets", () => {
+  const base = 1798400000;
+  const hours = [
+    {
+      hourId: base,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 500, 3000)],
+    },
+    // Hour 1: Exalted does not trade; a 1-Div bulk trade occurs. Must remain a gap!
+    {
+      hourId: base + 3600,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 1, 1)],
+    },
+    // Hour 2: Still no Exalted trade -> ageHours advances to 2.
+    {
+      hourId: base + 7200,
+      markets: [...makeAnchors()],
+    },
+  ];
+
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.priceInExalted, 6);
+  assert.equal(snaps[0]?.items[TEST_ITEM]?.trust, "thin");
+
+  assert.equal(snaps[1]?.items[TEST_ITEM], undefined);
+  const gap1 = snaps[1]?.gaps[TEST_ITEM];
+  assert.ok(gap1 !== undefined);
+  assert.equal(gap1.selectedAnchor, ANCHOR_IDS.EXALTED);
+  assert.equal(gap1.altMarkets.length, 1);
+  assert.equal(gap1.lastKnown?.priceInExalted, 6);
+  assert.equal(gap1.lastKnown?.ageHours, 1);
+
+  const gap2 = snaps[2]?.gaps[TEST_ITEM];
+  assert.ok(gap2 !== undefined);
+  assert.equal(gap2.lastKnown?.ageHours, 2);
+});
+
+test("24h anchor expires volumes older than 24 hours", () => {
+  const base = 1798400000;
+  const hours = [];
+  // Hour 0: massive Exalted volume (100 Div = 30000 Ex).
+  hours.push({
+    hourId: base,
+    markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 30000)],
+  });
+  // Hours 1..23: small Chaos volume (1 Div = 20 C each -> 23 Div total).
+  for (let i = 1; i <= 23; i++) {
+    hours.push({
+      hourId: base + i * 3600,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20)],
+    });
+  }
+  // Hour 24: Hour 0 falls out of [24-23, 24] = [1, 24]; Chaos (24 Div) wins!
+  hours.push({
+    hourId: base + 24 * 3600,
+    markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20)],
+  });
+
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  // Hour 23 still includes Hour 0 (100 Div on Exalted vs 23 Div on Chaos), so no Exalted trade is a gap.
+  assert.equal(snaps[23]?.items[TEST_ITEM], undefined);
+  assert.equal(snaps[23]?.gaps[TEST_ITEM]?.selectedAnchor, ANCHOR_IDS.EXALTED);
+  assert.equal(snaps[24]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
+  assert.equal(snaps[24]?.items[TEST_ITEM]?.anchorChanged, true);
+  assert.equal(snaps[24]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.EXALTED);
+});
+
+test("unified 25 Div/h solid threshold applies to both SC and HC", () => {
+  assert.deepEqual(getTrustThresholds("Conquerors of Wraeclast"), { solidMinVolDiv: 25 });
+  assert.deepEqual(getTrustThresholds("HC Conquerors of Wraeclast"), { solidMinVolDiv: 25 });
+
+  const base = 1798400000;
+  const hcSnaps = computeLeagueSeries(
+    [{ hourId: base, markets: [...makeAnchors().map((m) => ({ ...m, league: "HC Conquerors of Wraeclast" })), { ...makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 10, 25), league: "HC Conquerors of Wraeclast" }] }],
+    "HC Conquerors of Wraeclast",
+  );
+  assert.equal(hcSnaps[0]?.items[TEST_ITEM]?.trust, "solid");
+
+  const scThin = computeLeagueSeries(
+    [{ hourId: base, markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 10, 24.9)] }],
+    LEAGUE,
+  );
+  assert.equal(scThin[0]?.items[TEST_ITEM]?.trust, "thin");
 });
