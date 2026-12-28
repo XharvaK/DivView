@@ -443,6 +443,7 @@ footer a { color: var(--gold); }
   .side { font-size: 0.95rem; }
   .pick { gap: 0.4rem; }
   .pick > img { width: 4.4rem; height: 4.4rem; }
+  .pick span svg { width: 0.6rem; height: 0.6rem; margin: 0 -0.75rem 0 0.15rem; }
   .side .star { top: -0.9rem; left: calc(50% + 1.1rem); }
   .browse { height: min(30rem, 60vh); grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); }
   .browse-cats { flex-direction: row; padding: 0 0 0.5rem; border-right: 0; border-bottom: 1px solid var(--line); overflow: auto hidden; scrollbar-width: none; }
