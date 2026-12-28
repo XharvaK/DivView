@@ -2,6 +2,7 @@ import "./styles.css";
 import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/best-time.ts";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
+import { homePath, pairPath, parseItemRoute } from "../shared/routes.ts";
 import { changeIn, invertChange, priceIn } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
@@ -45,6 +46,7 @@ let unit: UnitKey | null;
 let flip: boolean;
 let interval: Interval;
 let showLog: boolean;
+let invalidPath = false;
 let amount: number | null = null;
 
 let latest: LatestDocPayload | null = null;
@@ -58,21 +60,14 @@ let chart: CandleChart | null = null;
 let habits: HourPoint[] | null = null;
 
 function readUrl(): void {
-  const params = new URLSearchParams(location.search);
-  league = getQueryLeague();
-  wanted = params.get("item") || params.get("id") || "divine-orb";
-  unit = UNITS.find((u) => u === params.get("unit")) ?? null;
-  flip = params.get("flip") === "1";
-  interval = parseInterval(params);
-  showLog = params.get("log") === "1";
-}
-
-function parseInterval(params: URLSearchParams): Interval {
-  const hit = INTERVALS.find((i) => i.key === params.get("i"));
-  if (hit) return hit.key;
-  // Links shared before candles existed carry a time span instead.
-  const span = params.get("span");
-  return span === "league" ? "1d" : span === "168" || span === "720" ? "4h" : "1h";
+  const r = parseItemRoute(location.pathname, location.search);
+  league = r.league;
+  wanted = r.wanted;
+  unit = r.unit;
+  flip = r.flip;
+  interval = r.interval;
+  showLog = r.showLog;
+  invalidPath = r.invalidPath;
 }
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -93,18 +88,20 @@ function activeUnit(it: CompactItemLatest): UnitKey {
 }
 
 function pageUrl(): string {
-  const q = new URLSearchParams();
-  if (league !== "sc") q.set("league", league);
-  q.set("item", wanted);
-  if (unit) q.set("unit", unit);
-  if (flip) q.set("flip", "1");
-  if (interval !== "1h") q.set("i", interval);
-  if (showLog) q.set("log", "1");
-  return `/item.html?${q.toString()}`;
+  const targetUnit = item ? activeUnit(item) : (unit ?? "ex");
+  return pairPath({
+    itemSlug: wanted,
+    unit: targetUnit,
+    flip,
+    defaultUnit: item ? unitOfItem(item) : null,
+    league,
+    interval,
+    log: showLog,
+  });
 }
 
 function syncUrl(): void {
-  history.replaceState(null, "", pageUrl());
+  if (!invalidPath) history.replaceState(null, "", pageUrl());
 }
 
 // ------------------------------------------------------------------ the two orbs and the rate
@@ -216,7 +213,7 @@ function writeResult(): void {
   if (it.t === "g") {
     aside.textContent =
       it.age !== undefined
-        ? `No trades last hour (${it.age}h old)`
+        ? `No trades last hour (${it.age}H old)`
         : "No trades last hour";
     return;
   }
@@ -371,6 +368,7 @@ function header(): void {
       league = next;
       latest = null;
       browse.close();
+      if (!invalidPath) syncUrl();
       void init();
     },
   });
@@ -398,11 +396,18 @@ function useLatest(data: LatestDocPayload): void {
 
 function showItem(): void {
   habits = null;
+  if (invalidPath) {
+    document.title = "DivView";
+    showState(
+      `<h1>This page does not exist</h1><p>Search for an item above, or go to <a href="${homePath(league)}">all items</a>.</p>`,
+    );
+    return;
+  }
   item = findItem(wanted) ?? null;
   if (!item) {
     document.title = "DivView";
     showState(
-      `<h1>Not traded here</h1><p>There is no item called “${esc(wanted)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${league === "hc" ? "/?league=hc" : "/"}">all items</a>.</p>`,
+      `<h1>Not traded here</h1><p>There is no item called “${esc(wanted)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${homePath(league)}">all items</a>.</p>`,
     );
     return;
   }
@@ -418,6 +423,7 @@ function go(slug: string, next: Omit<Pair, "item"> = { unit: null, flip: false }
   wanted = slug;
   unit = next.unit;
   flip = next.flip;
+  invalidPath = false;
   amount = null;
   extraMonths = 0;
   history.pushState(null, "", pageUrl());

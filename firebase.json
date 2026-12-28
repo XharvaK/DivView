@@ -6,14 +6,17 @@
   "hosting": {
     "site": "divview",
     "public": "dist",
+    "cleanUrls": true,
+    "trailingSlash": false,
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [
+      { "source": "/hc", "destination": "/index.html" },
+      { "source": "/hc/", "destination": "/index.html" },
+      { "source": "**", "destination": "/item.html" }
+    ],
     "headers": [
       {
-        "source": "/",
-        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
-      },
-      {
-        "source": "/*.html",
+        "source": "**",
         "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
       },
       {

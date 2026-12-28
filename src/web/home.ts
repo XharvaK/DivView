@@ -1,8 +1,10 @@
 import "./styles.css";
+import { homePath, pairPath } from "../shared/routes.ts";
+import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
 import { changeIn, priceIn } from "../shared/units.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
-import { fetchLatest } from "./firestore-client.ts";
+import { fetchHistoryMonth, fetchLatest } from "./firestore-client.ts";
 import {
   ORB_CODES,
   ORB_IDS,
@@ -15,6 +17,7 @@ import {
   getQueryLeague,
   iconHtml,
   initLook,
+  itemDocSlug,
   itemHref,
   pricedHtml,
   renderFooter,
@@ -23,8 +26,10 @@ import {
 } from "./format.ts";
 import { mountSearch, typeToSearch } from "./item-search.ts";
 import { keepFresh } from "./live.ts";
+import { monthsBack } from "./series.ts";
 import {
   CATEGORY_LABELS,
+  LEAGUE_CONFIG,
   VISIBLE_CATEGORIES,
   type CategoryName,
   type CompactItemLatest,
@@ -41,7 +46,7 @@ const ROW_LIMIT = 60;
 const COLUMNS: ReadonlyArray<{ key: SortKey; label: string; firstDir: 1 | -1 }> = [
   { key: "name", label: "Item", firstDir: 1 },
   { key: "price", label: "Price", firstDir: -1 },
-  { key: "change", label: "24 h", firstDir: -1 },
+  { key: "change", label: "24H", firstDir: -1 },
   { key: "traded", label: "Traded last hour", firstDir: -1 },
 ];
 
@@ -55,6 +60,14 @@ let activeCat: FilterCat = VISIBLE_CATEGORIES.find((c) => c === params.get("cat"
 let sort: { key: SortKey; dir: 1 | -1 } = parseSort(params.get("sort"));
 let showAll = false;
 let data: LatestDocPayload | null = null;
+let rateSwapTimer: number | null = null;
+
+function stopRateSwap(): void {
+  if (rateSwapTimer !== null) {
+    clearInterval(rateSwapTimer);
+    rateSwapTimer = null;
+  }
+}
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
 
@@ -65,13 +78,13 @@ function parseSort(raw: string | null): { key: SortKey; dir: 1 | -1 } {
 
 function syncUrl(): void {
   const q = new URLSearchParams();
-  if (league !== "sc") q.set("league", league);
   if (activeCat !== "all") q.set("cat", activeCat);
   if (sort.key !== "traded" || sort.dir !== -1) q.set("sort", `${sort.dir === -1 ? "-" : ""}${sort.key}`);
   if (forceLate) q.set("late", "1");
   if (testRate !== null) q.set("testrate", String(testRate));
   const str = q.toString();
-  history.replaceState(null, "", str ? `/?${str}` : "/");
+  const base = homePath(league);
+  history.replaceState(null, "", str ? `${base}?${str}` : base);
 }
 
 /** The percentage that belongs to the price as shown. */
@@ -118,27 +131,111 @@ function sparkPath(series: readonly (number | null)[], w: number, h: number, pad
   return d;
 }
 
+function sparkSvg(series: readonly (number | null)[], cls: string): string {
+  const p = sparkPath(series, 400, 60, 5);
+  const area = p && !series.some((v) => v === null) ? `<path d="${p}L400 60L0 60Z" fill="var(--wash)"/>` : "";
+  return `<svg class="${cls}" viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true">${area}${p ? `<path d="${p}" fill="none" stroke="var(--gold)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>` : ""}</svg>`;
+}
+
 function renderRates(d: LatestDocPayload): void {
-  const cards: Array<[UnitKey, UnitKey, LatestDocPayload["anchors"]["divEx"]]> = [
-    ["div", "ex", d.anchors.divEx],
-    ["chaos", "ex", d.anchors.chaosEx],
-    ["div", "chaos", d.anchors.divC],
+  stopRateSwap();
+  const cards: Array<[UnitKey, UnitKey, LatestDocPayload["anchors"]["divEx"], string]> = [
+    ["div", "ex", d.anchors.divEx, ORB_IDS.div],
+    ["chaos", "ex", d.anchors.chaosEx, ORB_IDS.chaos],
+    ["div", "chaos", d.anchors.divC, PAIR_DIV_CHAOS_ID],
   ];
-  $("rates").innerHTML = cards
-    .map(([a, b, r]) => {
+  const ratesEl = $("rates");
+  ratesEl.dataset["span"] = "24h";
+  ratesEl.innerHTML = cards
+    .map(([a, b, r, histId]) => {
       // 25 hourly prices: exactly the 24 hours the percentage above the line talks about.
       const day = r.spk.slice(-25);
-      const p = sparkPath(day, 400, 60, 5);
-      const area = p && !day.some((v) => v === null) ? `<path d="${p}L400 60L0 60Z" fill="var(--wash)"/>` : "";
       const shown = testRate ?? r.p;
-      return `<a class="card rate" href="${itemHref(ORB_SLUGS[a], league, b === "ex" ? {} : { unit: b })}" aria-label="1 ${ORB_NAMES[a]} is ${fmtNum(shown)} ${ORB_NAMES[b]}">
+      return `<a class="card rate" data-hist="${histId}" href="${pairPath({ itemSlug: ORB_SLUGS[a], unit: b, flip: false, league })}" aria-label="1 ${ORB_NAMES[a]} is ${fmtNum(shown)} ${ORB_NAMES[b]}">
         <span class="pair-line">1 ${iconHtml(ORB_IDS[a], ORB_NAMES[a])} <span class="code">${ORB_CODES[a]}</span> =</span>
         <b><span class="leaf">${fmtNum(shown)}</span>${iconHtml(ORB_IDS[b], ORB_NAMES[b])}<span class="code">${ORB_CODES[b]}</span></b>
-        ${changeHtml(r.c24, "p")}
-        <svg viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true">${area}${p ? `<path d="${p}" fill="none" stroke="var(--gold)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>` : ""}</svg>
+        <div class="rate-change">
+          <p class="slot-24h">${changeHtml(r.c24)} <span class="lbl-full">in 24H</span><span class="lbl-short">24H</span></p>
+          <p class="slot-7d" aria-hidden="true"></p>
+        </div>
+        <div class="rate-spark">
+          ${sparkSvg(day, "spk-24h")}
+          <svg class="spk-7d" viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
       </a>`;
     })
     .join("");
+  void loadWeeklyRates(d, league);
+}
+
+async function loadWeeklyRates(d: LatestDocPayload, asked: LeagueKey): Promise<void> {
+  const months = monthsBack(d.hourId, 168, LEAGUE_CONFIG[asked].firstMonth);
+  const defs: Array<[string, LatestDocPayload["anchors"]["divEx"]]> = [
+    [ORB_IDS.div, d.anchors.divEx],
+    [ORB_IDS.chaos, d.anchors.chaosEx],
+    [PAIR_DIV_CHAOS_ID, d.anchors.divC],
+  ];
+  let loaded: Array<Map<number, number | null>>;
+  try {
+    loaded = await Promise.all(
+      defs.map(async ([id]) => {
+        const docs = await Promise.all(
+          months.map((m) => fetchHistoryMonth(asked, itemDocSlug(id), m, d.hourId)),
+        );
+        const map = new Map<number, number | null>();
+        for (const doc of docs) {
+          for (const [h, tuple] of Object.entries(doc?.hours ?? {})) {
+            map.set(Number(h), tuple[0] ?? null);
+          }
+        }
+        return map;
+      }),
+    );
+  } catch {
+    return;
+  }
+  if (data !== d || league !== asked) return;
+
+  const ratesEl = $("rates");
+  let hasAnyWeekly = false;
+  defs.forEach(([id, r], idx) => {
+    const map = loaded[idx]!;
+    const startH = d.hourId - 168 * 3600;
+    const series: Array<number | null> = [];
+    for (let h = startH; h <= d.hourId; h += 3600) {
+      series.push(map.get(h) ?? null);
+    }
+    // Overlay the last 48 hourly quotes from `latest` so current-day hours require zero `today` reads.
+    r.spk.forEach((v, i) => {
+      const h = d.hourId - (r.spk.length - 1 - i) * 3600;
+      const pos = Math.round((h - startH) / 3600);
+      if (pos >= 0 && pos < series.length) series[pos] = v;
+    });
+    const now = series[series.length - 1] ?? null;
+    const week = series[0] ?? null;
+    const c7 = now !== null && week !== null && week > 0 ? (now / week - 1) * 100 : null;
+    const path = sparkPath(series, 400, 60, 5);
+    if (c7 !== null || path) hasAnyWeekly = true;
+
+    const card = ratesEl.querySelector<HTMLElement>(`[data-hist="${id}"]`);
+    if (!card) return;
+    const slot7 = card.querySelector<HTMLElement>(".slot-7d");
+    if (slot7) slot7.innerHTML = `${changeHtml(c7)} <span class="lbl-full">in 7D</span><span class="lbl-short">7D</span>`;
+    const spk7 = card.querySelector<SVGElement>(".spk-7d");
+    if (spk7 && path) {
+      const area = !series.some((v) => v === null) ? `<path d="${path}L400 60L0 60Z" fill="var(--wash)"/>` : "";
+      spk7.innerHTML = `${area}<path d="${path}" fill="none" stroke="var(--gold)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+    }
+  });
+
+  if (!hasAnyWeekly) return;
+  stopRateSwap();
+  rateSwapTimer = window.setInterval(() => {
+    const next = ratesEl.dataset["span"] === "7d" ? "24h" : "7d";
+    ratesEl.dataset["span"] = next;
+    for (const s24 of ratesEl.querySelectorAll(".slot-24h")) s24.setAttribute("aria-hidden", String(next !== "24h"));
+    for (const s7 of ratesEl.querySelectorAll(".slot-7d")) s7.setAttribute("aria-hidden", String(next !== "7d"));
+  }, 7000);
 }
 
 // ------------------------------------------------------------------ rising and falling
@@ -160,7 +257,7 @@ function renderMovers(d: LatestDocPayload): void {
       .join("");
   };
   const card = (title: string, rows: string, empty: string): string =>
-    `<div class="card"><h2>${title} <small>in 24 h</small></h2><div class="mover-list">${rows || `<p class="empty">${empty}</p>`}</div></div>`;
+    `<div class="card"><h2>${title} <small>in 24H</small></h2><div class="mover-list">${rows || `<p class="empty">${empty}</p>`}</div></div>`;
   $("movers").innerHTML =
     card("Rising", list(d.movers.up, 1), "Nothing rose much in the last 24 hours.") +
     card("Falling", list(d.movers.down, -1), "Nothing fell much in the last 24 hours.");
@@ -261,6 +358,7 @@ function showData(d: LatestDocPayload): void {
 }
 
 function showMessage(html: string): void {
+  stopRateSwap();
   $("rates").innerHTML = `<div class="card state">${html}</div>`;
   $("movers").innerHTML = "";
   $("all").hidden = true;
@@ -282,6 +380,7 @@ async function load(bypassCache = false): Promise<void> {
 
 initLook();
 renderFooter();
+if (params.has("league")) syncUrl();
 
 header();
 const search = mountSearch($("header-search"), { data: () => data, league: () => league });

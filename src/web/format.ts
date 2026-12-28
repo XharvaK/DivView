@@ -1,4 +1,5 @@
 import iconMapJson from "../../data/icon-map.json";
+import { homePath, pairPath, unitFromSlug } from "../shared/routes.ts";
 import { ANCHOR_IDS } from "../shared/types.ts";
 import { isLate } from "../shared/freshness.ts";
 import { LEAGUE_CONFIG, type CompactItemLatest, type LeagueKey, type UnitKey } from "./types.ts";
@@ -35,7 +36,7 @@ const SUN_SVG =
   `<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>`;
 
 export const FOOT_HTML =
-  `<span>Average of real trades, once an hour. <a href="/how.html">How it works</a></span><span>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>`;
+  `<span>Average of real trades, once an hour. <a href="/how">How it works</a></span><span>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>`;
 
 export const ORB_FULL_NAMES: Readonly<Record<UnitKey, string>> = {
   ex: "Exalted Orb",
@@ -49,12 +50,16 @@ export const ORB_SLUGS: Readonly<Record<UnitKey, string>> = {
   chaos: "chaos-orb",
 };
 
-export function itemHref(slug: string, league: LeagueKey, extra: Readonly<Record<string, string>> = {}): string {
-  const q = new URLSearchParams();
-  if (league !== "sc") q.set("league", league);
-  q.set("item", slug);
-  for (const [k, v] of Object.entries(extra)) q.set(k, v);
-  return `/item.html?${q.toString()}`;
+export function itemHref(slug: string, league: LeagueKey, unit?: UnitKey): string {
+  const orb = unitFromSlug(slug);
+  if (orb !== null) {
+    const targetUnit = unit ?? (orb === "ex" ? "div" : "ex");
+    return pairPath({ itemSlug: slug, unit: targetUnit, flip: false, league });
+  }
+  if (unit !== undefined) {
+    return pairPath({ itemSlug: slug, unit, flip: false, league });
+  }
+  return `${homePath(league) === "/hc" ? "/hc" : ""}/${slug}`;
 }
 
 export function esc(s: string): string {
@@ -194,14 +199,14 @@ export function renderHeader(opts: HeaderOptions): void {
     });
   }
 
-  header.querySelector<HTMLAnchorElement>(".logo")!.href = opts.league === "hc" ? "/?league=hc" : "/";
+  header.querySelector<HTMLAnchorElement>(".logo")!.href = homePath(opts.league);
   for (const btn of header.querySelectorAll<HTMLButtonElement>("[data-league]")) {
     const key: LeagueKey = btn.dataset["league"] === "hc" ? "hc" : "sc";
     btn.setAttribute("aria-pressed", String(key === opts.league));
     btn.onclick = () => {
       if (key === opts.league) return;
       if (opts.onLeague) opts.onLeague(key);
-      else location.href = key === "hc" ? "/?league=hc" : "/";
+      else location.href = homePath(key);
     };
   }
 
@@ -216,6 +221,7 @@ export function renderFooter(): void {
 }
 
 export function getQueryLeague(): LeagueKey {
+  if (/^\/hc(\/|$)/.test(location.pathname)) return "hc";
   return new URLSearchParams(location.search).get("league") === "hc" ? "hc" : "sc";
 }
 
