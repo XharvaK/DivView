@@ -96,7 +96,7 @@ echo "GCP_HOSTING_DEPLOYER_SA=${DEPLOYER_SA}@${PROJECT_ID}.iam.gserviceaccount.c
 
 | Workflow | Schedule | GitHub token | GCP Service Account | Role |
 |---|---|---|---|---|
-| `.github/workflows/collect.yml` | `12,42 * * * *` | `contents: read`, `id-token: write` | `divview-collector` | `roles/datastore.user` |
+| `.github/workflows/collect.yml` | `12,27,42,57 * * * *` | `contents: read`, `id-token: write` | `divview-collector` | `roles/datastore.user` |
 | `.github/workflows/monthly-archive.yml` | `15 3 2 * *` (2nd of month, 03:15 UTC) | `contents: write`, `id-token: write` | `divview-collector` (read closed month), then `divview-deployer` (publish Hosting) | `roles/datastore.user`, then `roles/firebasehosting.admin` |
 
 ## 4. 60-day public repo protection
