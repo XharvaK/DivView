@@ -1,0 +1,10 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "latest", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "today", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "history", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "daily", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "state_hours", "fieldPath": "payload", "indexes": [] }
+  ]
+}

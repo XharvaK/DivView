@@ -9,8 +9,14 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 ```powershell
 npm install
 npm test
-npm run phase1:fetch; npm run items:refresh; npm run phase1:analyze
+firebase emulators:exec --only firestore --project demo-divview "npm run test:phase3"
 ```
 
 Run `npm run typecheck` to verify strict TypeScript types.
-Run `npm run probe:lag` within the first 15 minutes after an hour (UTC) to record publication lag in `data/raw/release-lag.jsonl`.
+Run `npm run icons:download` once to populate `public/icons/`.
+
+## Item icons
+
+Icons are derived from RePoE's `visual_identity.dds_file` field and converted via `https://image.ggpk.exposed/poe2/<dds_file>?format=webp`, downloaded once and served locally from `public/icons/`. **Icons belong to Grinding Gear Games.**
+
+All icons live in `public/icons/` so they can be removed in one step; the site still renders cleanly with fallback placeholders when the folder is empty.

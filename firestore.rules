@@ -1,0 +1,39 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /latest/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /today/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /history/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /daily/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /meta/collector {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Internal collector rolling 24h state — never exposed to visitors.
+    match /state_hours/{docId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

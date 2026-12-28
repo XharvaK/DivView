@@ -1,0 +1,45 @@
+name: Collect Hourly PoE2 Prices
+
+on:
+  schedule:
+    # Run at :12 and :42 to avoid minute-0 congestion on GitHub Actions.
+    # The second run exits immediately when no new finished hour exists.
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+# Never let two collector runs write to Firestore at the same time.
+concurrency:
+  group: divview-collector
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation, no stored key)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Run hourly collector
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: npm run collect
