@@ -190,7 +190,7 @@ function rowHtml(item: CompactItemLatest, isFav: boolean): string {
   const u = unitOfItem(item);
   const { cls, title } = noteFor(item);
   const traded = item.vDiv > 0 ? `${fmtCompact(item.vDiv)}${iconHtml(ORB_IDS.div, "Divine", true)}` : "·";
-  return `<tr class="${cls}"${title ? ` title="${esc(title)}"` : ""}><td class="col-name"><div>${ANCHOR_ID_SET.has(item.id) ? `<span class="star"></span>` : starHtml(item.s, esc(item.n), isFav)}${iconHtml(item.id, "", true)}<a href="${itemHref(item.s, league)}">${esc(item.n)}</a></div></td><td class="col-price">${pricedHtml(priceIn(item, u, data!.anchors), u)}</td><td class="col-change">${changeHtml(shownChange(item))}</td><td class="col-traded"><span class="price">${traded}</span></td></tr>`;
+  return `<tr class="${cls}"${title ? ` title="${esc(title)}"` : ""}><td class="col-name"><div>${starHtml(item.s, esc(item.n), isFav)}${iconHtml(item.id, "", true)}<a href="${itemHref(item.s, league)}">${esc(item.n)}</a></div></td><td class="col-price">${pricedHtml(priceIn(item, u, data!.anchors), u)}</td><td class="col-change">${changeHtml(shownChange(item))}</td><td class="col-traded"><span class="price">${traded}</span></td></tr>`;
 }
 
 function compare(a: CompactItemLatest, b: CompactItemLatest): number {
@@ -210,12 +210,12 @@ function compare(a: CompactItemLatest, b: CompactItemLatest): number {
 function renderTable(): void {
   const d = data!;
   const q = query.trim().toLowerCase();
+  const favs = favourites();
   const rows = d.items
-    // The three orbs have their own cards above, but a search still has to find them.
-    .filter((it) => q !== "" || !ANCHOR_ID_SET.has(it.id))
+    // The three orbs have their own cards above, so the table shows them only when searched or starred.
+    .filter((it) => q !== "" || !ANCHOR_ID_SET.has(it.id) || favs.has(it.s))
     .filter((it) => (q ? it.n.toLowerCase().includes(q) : activeCat === "all" || categoryOf(it) === activeCat))
     .sort(compare);
-  const favs = favourites();
   const pinned = rows.filter((it) => favs.has(it.s));
   const rest = rows.filter((it) => !favs.has(it.s));
   const visible = showAll ? rest : rest.slice(0, ROW_LIMIT);

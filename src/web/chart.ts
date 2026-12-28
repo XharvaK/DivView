@@ -48,7 +48,6 @@ function spanLabel(c: Candle, interval: Interval): string {
 export class CandleChart {
   private readonly svg: SVGSVGElement;
   private readonly readout: HTMLElement;
-  private readonly resetBtn: HTMLButtonElement;
   private data: ChartData | null = null;
   /** Visible slots, and how many slots the right edge is away from the newest candle. */
   private count = 0;
@@ -66,15 +65,11 @@ export class CandleChart {
     this.host = host;
     this.onNeedOlder = onNeedOlder;
     host.innerHTML = `<div class="readout" aria-live="polite"></div>
-      <svg tabindex="0" role="img" aria-label="Price chart"></svg>
-      <button type="button" class="chart-reset" hidden>Back to now</button>`;
+      <svg tabindex="0" role="img" aria-label="Price chart"></svg>`;
     this.readout = host.querySelector(".readout")!;
     this.svg = host.querySelector("svg")!;
-    this.resetBtn = host.querySelector("button")!;
-    this.resetBtn.addEventListener("click", () => this.reset());
 
-    // On the host, because the reset button can appear right under the pointer.
-    host.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
+    this.svg.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
     this.svg.addEventListener("pointerdown", (e) => this.onDown(e));
     this.svg.addEventListener("pointermove", (e) => this.onMove(e));
     for (const type of ["pointerup", "pointercancel"] as const) {
@@ -140,8 +135,6 @@ export class CandleChart {
     const changed = Math.abs(nextCount - this.count) > 1e-6 || Math.abs(nextOffset - this.offset) > 1e-6;
     this.count = nextCount;
     this.offset = nextOffset;
-    this.resetBtn.textContent = nextOffset < 0.5 ? "Reset zoom" : "Back to now";
-    this.resetBtn.hidden = nextOffset < 0.5 && Math.abs(nextCount - this.defaultCount()) < 0.5;
     if (n - nextOffset - nextCount < 4) this.onNeedOlder();
     this.schedule();
     return changed;
@@ -172,7 +165,7 @@ export class CandleChart {
   }
 
   private onWheel(e: WheelEvent): void {
-    if (!this.data || this.readout.contains(e.target as Node)) return;
+    if (!this.data) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
     const sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
     const changed = sideways

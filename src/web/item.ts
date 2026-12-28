@@ -1,6 +1,6 @@
 import "./styles.css";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
-import { orbOf, pickSide, type Pair, type Side } from "../shared/pair.ts";
+import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
@@ -139,8 +139,7 @@ function sideHtml(side: Side): string {
   const name = isItem ? it.n : ORB_FULL_NAMES[activeUnit(it)];
   const button = `<button type="button" class="pick" data-side="${side}" aria-haspopup="dialog" aria-expanded="${browse.side === side}" title="Choose another one">${iconHtml(id)}<span>${esc(name)}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.3 3.5 3.5 3.5-3.5"/></svg></span></button>`;
   if (!isItem) return `<div class="side">${button}</div>`;
-  // The three orbs are always at the top of the start page, so there is nothing to pin.
-  return `<div class="side"><h1>${button}</h1>${orbOf(id) ? "" : starHtml(it.s, esc(it.n), favourites().has(it.s))}</div>`;
+  return `<div class="side"><h1>${button}</h1>${starHtml(it.s, esc(it.n), favourites().has(it.s))}</div>`;
 }
 
 function renderPair(): void {
@@ -444,7 +443,10 @@ document.addEventListener("click", (e) => {
   if (side) return browse.toggle(side as Side);
   const star = el.closest<HTMLElement>("[data-fav]");
   if (star) {
-    star.setAttribute("aria-pressed", String(toggleFavourite(star.dataset["fav"]!)));
+    const slug = star.dataset["fav"]!;
+    const on = String(toggleFavourite(slug));
+    // The same item can have a star next to its icon and one in the open list.
+    for (const s of document.querySelectorAll(`[data-fav="${slug}"]`)) s.setAttribute("aria-pressed", on);
     return;
   }
   if (el.id === "retry") void init();

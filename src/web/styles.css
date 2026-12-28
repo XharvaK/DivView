@@ -253,7 +253,7 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .pair { display: grid; grid-template-columns: 13rem minmax(17rem, auto) 13rem; justify-content: center; align-items: center; gap: 0.5rem 2.4rem; text-align: center; }
 .side { position: relative; font-size: 1.2rem; line-height: 1.2; }
 .side h1 { font: inherit; line-height: 1.2; }
-.pick { display: grid; justify-items: center; gap: 0.6rem; width: 100%; line-height: 1.2; transition: color 0.12s; }
+.pick { display: grid; justify-items: center; gap: 0.6rem; width: 100%; padding: 0; line-height: 1.2; transition: color 0.12s; }
 .pick > img { width: 7.4rem; height: 7.4rem; transition: transform 0.15s; }
 /* The arrow takes no room, so the name stays centred and the arrow never wraps alone. */
 .pick span svg { width: 0.7rem; height: 0.7rem; margin: 0 -1.05rem 0 0.35rem; fill: none; stroke: var(--soft); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
@@ -275,11 +275,15 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .browse-cats button:hover { color: var(--ink); }
 .browse-cats button[aria-pressed="true"] { color: var(--gold); background: var(--wash); }
 .browse-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
-.browse-list a { display: flex; align-items: center; gap: 0.7rem; padding: 0.32rem 0.6rem; border-radius: 2px; }
+.browse-list h3 { font-size: 0.95rem; font-weight: 400; color: var(--gold); padding: 0.35rem 0.6rem 0.3rem; }
+.browse-list .row { display: flex; align-items: center; padding-right: 0.6rem; border-radius: 2px; }
+.browse-list .row + h3 { margin-top: 0.5rem; }
+.browse-list a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.7rem; padding: 0.32rem 0; }
 .browse-list a > img { width: 2rem; height: 2rem; flex-shrink: 0; }
 .browse-list a > span { flex: 1; line-height: 1.18; }
-.browse-list a:hover, .browse-list a[aria-selected="true"] { background: var(--wash); }
-.browse-list a[aria-current="true"] { color: var(--gold); }
+.browse-list .row:hover, .browse-list .row[aria-selected="true"] { background: var(--wash); }
+.browse-list .row[aria-current="true"] a > span { color: var(--gold); }
+.browse-list .empty { padding: 0.8rem 0.6rem; }
 .browse-list .price { color: var(--soft); font-size: 1rem; }
 .browse-list .price img { width: 1.2rem; height: 1.2rem; }
 .ask { display: inline-flex; align-items: baseline; gap: 0.45rem; color: var(--soft); font-size: 1.2rem; }
@@ -350,10 +354,6 @@ rect.now-tag.fall { fill: var(--fall); }
 .cross line { stroke: var(--soft); stroke-dasharray: 3 4; opacity: 0.7; }
 rect.cross-tag { fill: var(--ink); }
 .chart text.cross-tag { fill: var(--bg); }
-.chart-reset {
-  position: absolute; right: 4.6rem; bottom: 5.6rem; padding: 0.28rem 0.8rem; color: var(--gold);
-  background: var(--card); border: 1px solid var(--line2); border-radius: 2px; font-size: 0.95rem;
-}
 footer {
   color: var(--soft); font-size: 0.92rem; padding: 2.4rem 0 2rem;
   display: flex; gap: 0.4rem 1.6rem; flex-wrap: wrap; justify-content: space-between;
@@ -460,7 +460,6 @@ footer a { color: var(--gold); }
   .readout { min-height: 2.8rem; gap: 0 0.8rem; align-content: flex-start; }
   .chart svg { height: 19rem; }
   .chart text { font-size: 13px; }
-  .chart-reset { right: 4rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

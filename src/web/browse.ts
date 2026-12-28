@@ -2,7 +2,7 @@ import type { Side } from "../shared/pair.ts";
 import { orbOf } from "../shared/pair.ts";
 import { priceIn } from "../shared/units.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
-import { favourites } from "./favourites.ts";
+import { favourites, starHtml } from "./favourites.ts";
 import { esc, iconHtml, itemHref, pricedHtml, unitOfItem } from "./format.ts";
 import { SEARCH_ICON, searchItems } from "./item-search.ts";
 import { CATEGORY_LABELS, type CategoryName, type CompactItemLatest, type LatestDocPayload, type LeagueKey } from "./types.ts";
@@ -54,11 +54,7 @@ export function mountBrowse(
     const data = opts.data();
     if (!data || !side) return;
     const favs = favourites();
-    const tabs: Tab[] = [
-      "all",
-      ...(data.items.some((it) => favs.has(it.s)) ? (["favourites"] as const) : []),
-      ...categoriesIn(data.items),
-    ];
+    const tabs: Tab[] = ["all", "favourites", ...categoriesIn(data.items)];
     if (!tabs.includes(tab)) tab = "all";
     const q = input.value.trim();
     cats.innerHTML = tabs
@@ -69,21 +65,27 @@ export function mountBrowse(
     const rank = (it: CompactItemLatest): number => ORB_ORDER.indexOf(orbOf(it.id));
     const byUse = (a: CompactItemLatest, b: CompactItemLatest): number =>
       rank(b) - rank(a) || b.vDiv - a.vDiv || a.n.localeCompare(b.n);
-    shown = q
+    const pinned = q || tab !== "all" ? [] : data.items.filter((it) => favs.has(it.s)).sort(byUse);
+    const rest = q
       ? searchItems(data.items, q)
       : data.items
-          .filter((it) => tab === "all" || (tab === "favourites" ? favs.has(it.s) : categoryOf(it) === tab))
+          .filter((it) => (tab === "all" ? !favs.has(it.s) : tab === "favourites" ? favs.has(it.s) : categoryOf(it) === tab))
           .sort(byUse);
+    shown = [...pinned, ...rest];
     const here = opts.current(side);
-    list.innerHTML = shown
-      .map((it, i) => {
-        const u = unitOfItem(it);
-        // One Exalted is always one Exalted.
-        const price = orbOf(it.id) === "ex" ? "" : pricedHtml(priceIn(it, u, data.anchors), u);
-        return `<a id="browse-${i}" role="option" tabindex="-1" data-i="${i}" href="${itemHref(it.s, opts.league())}" aria-selected="false"${it.id === here ? ` aria-current="true"` : ""}>${iconHtml(it.id, "", true)}<span>${esc(it.n)}</span>${price}</a>`;
-      })
-      .join("");
-    if (shown.length === 0) list.innerHTML = `<p class="empty">Nothing with that name.</p>`;
+    const rows = shown.map((it, i) => {
+      const u = unitOfItem(it);
+      // One Exalted is always one Exalted.
+      const price = orbOf(it.id) === "ex" ? "" : pricedHtml(priceIn(it, u, data.anchors), u);
+      return `<div class="row" id="browse-${i}" role="option" data-i="${i}" aria-selected="false"${it.id === here ? ` aria-current="true"` : ""}>${starHtml(it.s, esc(it.n), favs.has(it.s), true)}<a tabindex="-1" href="${itemHref(it.s, opts.league())}">${iconHtml(it.id, "", true)}<span>${esc(it.n)}</span>${price}</a></div>`;
+    });
+    if (pinned.length > 0) {
+      rows.splice(pinned.length, 0, `<h3>${CATEGORY_LABELS.all}</h3>`);
+      rows.unshift(`<h3>Favourites</h3>`);
+    }
+    list.innerHTML =
+      rows.join("") ||
+      `<p class="empty">${!q && tab === "favourites" ? "Click the star next to an item to keep it here." : "Nothing with that name."}</p>`;
     list.scrollTop = 0;
     mark(q && shown.length > 0 ? 0 : -1);
   };
@@ -91,7 +93,7 @@ export function mountBrowse(
   const mark = (to: number): void => {
     list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
     active = to;
-    const row = to >= 0 ? list.children[to] : undefined;
+    const row = to >= 0 ? document.getElementById(`browse-${to}`) : null;
     if (!row) return input.removeAttribute("aria-activedescendant");
     row.setAttribute("aria-selected", "true");
     row.scrollIntoView({ block: "nearest" });
@@ -110,7 +112,7 @@ export function mountBrowse(
     host.style.left = `${Math.max(edge, Math.min(left, c.width - host.offsetWidth - edge))}px`;
     // Below both names, because a long one on the other side can take three lines on a phone.
     const bottom = Math.max(...(["left", "right"] as const).map((s) => opts.anchor(s)?.getBoundingClientRect().bottom ?? 0));
-    host.style.top = `${bottom - c.top + 8}px`;
+    host.style.top = `${bottom - c.top + 4}px`;
   };
 
   const expand = (which: Side, on: boolean): void => {
@@ -174,6 +176,8 @@ export function mountBrowse(
       else cats.querySelector<HTMLElement>(`[data-browse="${chosen}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
       return;
     }
+    // The page itself handles stars. The list keeps its order until it is drawn again, so nothing jumps.
+    if (el.closest("[data-fav]")) return;
     const row = el.closest<HTMLElement>("[data-i]");
     // A new tab or window opens as with any other link.
     if (!row || e.ctrlKey || e.metaKey || e.shiftKey) return;
