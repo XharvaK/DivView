@@ -251,12 +251,37 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 }
 .stage.is-state > :not(.state), .stage:not(.is-state) > .state { display: none; }
 .pair { display: grid; grid-template-columns: 13rem minmax(17rem, auto) 13rem; justify-content: center; align-items: center; gap: 0.5rem 2.4rem; text-align: center; }
-.side { display: grid; justify-items: center; gap: 0.6rem; font-size: 1.2rem; line-height: 1.2; }
-.side > img { width: 7.4rem; height: 7.4rem; }
+.side { position: relative; font-size: 1.2rem; line-height: 1.2; }
 .side h1 { font: inherit; line-height: 1.2; }
-.side .star { width: 2rem; height: 1.6rem; margin: -0.2rem -2rem -0.2rem 0; }
-a.side { transition: color 0.12s; }
-a.side:hover { color: var(--gold); }
+.pick { display: grid; justify-items: center; gap: 0.6rem; width: 100%; line-height: 1.2; transition: color 0.12s; }
+.pick > img { width: 7.4rem; height: 7.4rem; transition: transform 0.15s; }
+/* The arrow takes no room, so the name stays centred and the arrow never wraps alone. */
+.pick span svg { width: 0.7rem; height: 0.7rem; margin: 0 -1.05rem 0 0.35rem; fill: none; stroke: var(--soft); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.pick:hover, .pick[aria-expanded="true"] { color: var(--gold); }
+.pick:hover svg, .pick[aria-expanded="true"] svg { stroke: currentColor; }
+.pick:hover > img { transform: scale(1.04); }
+.pick[aria-expanded="true"] svg { transform: rotate(180deg); }
+.side .star { position: absolute; top: -0.4rem; left: calc(50% + 3.3rem); }
+
+/* The list under one of the two orbs */
+.browse {
+  position: absolute; z-index: 25; width: min(35rem, 100% - 20px); height: min(29rem, 62vh); padding: 0.7rem;
+  display: grid; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr); gap: 0.6rem 0.7rem;
+  border-color: var(--line2); box-shadow: 0 1.2rem 2.6rem rgba(0, 0, 0, 0.5);
+}
+.browse .find { grid-column: 1 / -1; }
+.browse-cats { display: flex; flex-direction: column; align-items: stretch; padding-right: 0.7rem; border-right: 1px solid var(--line); overflow-y: auto; }
+.browse-cats button { padding: 0.36rem 0.7rem; text-align: left; white-space: nowrap; color: var(--soft); border-radius: 2px; }
+.browse-cats button:hover { color: var(--ink); }
+.browse-cats button[aria-pressed="true"] { color: var(--gold); background: var(--wash); }
+.browse-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+.browse-list a { display: flex; align-items: center; gap: 0.7rem; padding: 0.32rem 0.6rem; border-radius: 2px; }
+.browse-list a > img { width: 2rem; height: 2rem; flex-shrink: 0; }
+.browse-list a > span { flex: 1; line-height: 1.18; }
+.browse-list a:hover, .browse-list a[aria-selected="true"] { background: var(--wash); }
+.browse-list a[aria-current="true"] { color: var(--gold); }
+.browse-list .price { color: var(--soft); font-size: 1rem; }
+.browse-list .price img { width: 1.2rem; height: 1.2rem; }
 .ask { display: inline-flex; align-items: baseline; gap: 0.45rem; color: var(--soft); font-size: 1.2rem; }
 .ask input {
   color: var(--ink); text-align: center; outline: 0; padding: 0; min-width: 1.6ch; max-width: 11ch;
@@ -366,7 +391,8 @@ footer a { color: var(--gold); }
   .jump { order: 9; flex: 1 1 7rem; }
   .pair { grid-template-columns: 9rem minmax(13rem, auto) 9rem; gap: 0.5rem 1rem; }
   .side { font-size: 1.05rem; }
-  .side > img { width: 6rem; height: 6rem; }
+  .pick > img { width: 6rem; height: 6rem; }
+  .side .star { left: calc(50% + 2.6rem); }
   .rate-now .num { font-size: 4.6rem; }
   .rate-now .num[data-len="l"] { font-size: 3.4rem; }
   .rate-now .num[data-len="xl"] { font-size: 2.3rem; }
@@ -414,9 +440,13 @@ footer a { color: var(--gold); }
 
   .stage { padding: 1.2rem 0.75rem 0.8rem; }
   .pair { grid-template-columns: 5.4rem minmax(0, 1fr) 5.4rem; gap: 0.3rem; align-items: start; }
-  .side { font-size: 0.95rem; gap: 0.4rem; }
-  .side > img { width: 4.4rem; height: 4.4rem; }
-  .side .star { display: grid; margin: 0.15rem auto -0.4rem; width: 2.6rem; height: 2.2rem; }
+  .side { font-size: 0.95rem; }
+  .pick { gap: 0.4rem; }
+  .pick > img { width: 4.4rem; height: 4.4rem; }
+  .side .star { top: -0.9rem; left: calc(50% + 1.1rem); }
+  .browse { height: min(30rem, 60vh); grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .browse-cats { flex-direction: row; padding: 0 0 0.5rem; border-right: 0; border-bottom: 1px solid var(--line); overflow: auto hidden; scrollbar-width: none; }
+  .browse-list a { padding-block: 0.45rem; }
   .ask { font-size: 1.02rem; }
   .rate-now .num { font-size: 3.5rem; }
   .rate-now .num[data-len="l"] { font-size: 2.5rem; }

@@ -1,5 +1,6 @@
 import "./styles.css";
 import { changeIn, priceIn } from "../shared/units.ts";
+import { categoriesIn, categoryOf } from "./categories.ts";
 import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
 import { fetchLatest } from "./firestore-client.ts";
 import {
@@ -24,7 +25,6 @@ import { focusOnSlash } from "./item-search.ts";
 import { keepFresh } from "./live.ts";
 import {
   CATEGORY_LABELS,
-  CATEGORY_NAMES,
   VISIBLE_CATEGORIES,
   type CategoryName,
   type CompactItemLatest,
@@ -74,11 +74,6 @@ function syncUrl(): void {
   if (testRate !== null) q.set("testrate", String(testRate));
   const str = q.toString();
   history.replaceState(null, "", str ? `/?${str}` : "/");
-}
-
-function categoryOf(item: CompactItemLatest): CategoryName {
-  if (item.id.includes("Logbook")) return "fragments";
-  return CATEGORY_NAMES[item.cat] ?? "other";
 }
 
 /** The percentage that belongs to the price as shown. */
@@ -176,8 +171,7 @@ function renderMovers(d: LatestDocPayload): void {
 // ------------------------------------------------------------------ table
 
 function renderCategories(d: LatestDocPayload): void {
-  const present = new Set(d.items.filter((it) => !ANCHOR_ID_SET.has(it.id)).map(categoryOf));
-  const cats = VISIBLE_CATEGORIES.filter((c) => present.has(c));
+  const cats = categoriesIn(d.items.filter((it) => !ANCHOR_ID_SET.has(it.id)));
   if (activeCat !== "all" && !cats.includes(activeCat)) activeCat = "all";
   $("cats").innerHTML = (["all", ...cats] as FilterCat[])
     .map((c) => `<button type="button" data-cat="${c}" aria-pressed="${c === activeCat}">${CATEGORY_LABELS[c]}</button>`)

@@ -4,6 +4,15 @@ import type { CompactItemLatest } from "./types.ts";
 export const SEARCH_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>';
 
+/** Items with `query` in their name: names that start with it first, then the most traded. */
+export function searchItems(items: readonly CompactItemLatest[], query: string): CompactItemLatest[] {
+  const q = query.trim().toLowerCase();
+  const rank = (n: string): number => (n.startsWith(q) ? 0 : n.includes(` ${q}`) ? 1 : 2);
+  return items
+    .filter((it) => it.n.toLowerCase().includes(q))
+    .sort((a, b) => rank(a.n.toLowerCase()) - rank(b.n.toLowerCase()) || b.vDiv - a.vDiv);
+}
+
 let nextId = 0;
 
 /** Search box with a list of matching items below it. Works with mouse, touch and arrow keys. */
@@ -34,14 +43,9 @@ export function mountItemSearch(
     if (hits.length > 0) input.setAttribute("aria-activedescendant", `${listId}-${active}`);
   };
   const draw = (): void => {
-    const q = input.value.trim().toLowerCase();
+    const q = input.value.trim();
     if (!q) return close();
-    const rank = (n: string): number => (n.startsWith(q) ? 0 : n.includes(` ${q}`) ? 1 : 2);
-    hits = opts
-      .items()
-      .filter((it) => it.n.toLowerCase().includes(q))
-      .sort((a, b) => rank(a.n.toLowerCase()) - rank(b.n.toLowerCase()) || b.vDiv - a.vDiv)
-      .slice(0, 8);
+    hits = searchItems(opts.items(), q).slice(0, 8);
     active = 0;
     list.innerHTML =
       hits.length > 0

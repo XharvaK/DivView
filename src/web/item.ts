@@ -1,6 +1,8 @@
 import "./styles.css";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
+import { orbOf, pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { betterRoute, changeIn, invertChange, priceIn } from "../shared/units.ts";
+import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, toggleFavourite } from "./favourites.ts";
 import { fetchLatest } from "./firestore-client.ts";
@@ -8,7 +10,6 @@ import {
   ORB_FULL_NAMES,
   ORB_IDS,
   ORB_NAMES,
-  ORB_SLUGS,
   changeHtml,
   esc,
   fmtCompact,
@@ -16,7 +17,6 @@ import {
   getQueryLeague,
   iconHtml,
   initLook,
-  itemHref,
   renderFooter,
   renderHeader,
   unitOfItem,
@@ -35,13 +35,13 @@ const INTERVALS: ReadonlyArray<{ key: Interval; label: string; title: string; ho
 ];
 const UNITS: readonly UnitKey[] = ["ex", "div", "chaos"];
 
-const params = new URLSearchParams(location.search);
-let league: LeagueKey = getQueryLeague();
-const wanted = params.get("item") || params.get("id") || "divine-orb";
-let unit: UnitKey | null = UNITS.find((u) => u === params.get("unit")) ?? null;
-let flip = params.get("flip") === "1";
-let interval: Interval = parseInterval();
-let showLog = params.get("log") === "1";
+// What the address says. `wanted` is the item's slug, also when this league has never traded it.
+let league: LeagueKey;
+let wanted: string;
+let unit: UnitKey | null;
+let flip: boolean;
+let interval: Interval;
+let showLog: boolean;
 let amount: number | null = null;
 
 let latest: LatestDocPayload | null = null;
@@ -52,7 +52,17 @@ let drawRun = 0;
 let loadingOlder = false;
 let chart: CandleChart | null = null;
 
-function parseInterval(): Interval {
+function readUrl(): void {
+  const params = new URLSearchParams(location.search);
+  league = getQueryLeague();
+  wanted = params.get("item") || params.get("id") || "divine-orb";
+  unit = UNITS.find((u) => u === params.get("unit")) ?? null;
+  flip = params.get("flip") === "1";
+  interval = parseInterval(params);
+  showLog = params.get("log") === "1";
+}
+
+function parseInterval(params: URLSearchParams): Interval {
   const hit = INTERVALS.find((i) => i.key === params.get("i"));
   if (hit) return hit.key;
   // Links shared before candles existed carry a time span instead.
@@ -77,16 +87,19 @@ function activeUnit(it: CompactItemLatest): UnitKey {
   return allowed.includes(usual) ? usual : allowed[0]!;
 }
 
-function syncUrl(): void {
-  if (!item) return;
+function pageUrl(): string {
   const q = new URLSearchParams();
   if (league !== "sc") q.set("league", league);
-  q.set("item", item.s);
+  q.set("item", wanted);
   if (unit) q.set("unit", unit);
   if (flip) q.set("flip", "1");
   if (interval !== "1h") q.set("i", interval);
   if (showLog) q.set("log", "1");
-  history.replaceState(null, "", `/item.html?${q.toString()}`);
+  return `/item.html?${q.toString()}`;
+}
+
+function syncUrl(): void {
+  history.replaceState(null, "", pageUrl());
 }
 
 // ------------------------------------------------------------------ the two orbs and the rate
@@ -113,13 +126,21 @@ function startAmount(rate: number | null): number {
   return 10 ** Math.ceil(-Math.log10(rate));
 }
 
-function sideHtml(kind: "item" | "orb", it: CompactItemLatest, u: UnitKey): string {
-  if (kind === "orb") {
-    return `<a class="side" href="${itemHref(ORB_SLUGS[u], league)}">${iconHtml(ORB_IDS[u])}<span>${ORB_FULL_NAMES[u]}</span></a>`;
-  }
+/** Ids of what is on the left and on the right. */
+function sides(): Record<Side, string> {
+  const orb = ORB_IDS[activeUnit(item!)];
+  return flip ? { left: orb, right: item!.id } : { left: item!.id, right: orb };
+}
+
+function sideHtml(side: Side): string {
+  const it = item!;
+  const id = sides()[side];
+  const isItem = id === it.id;
+  const name = isItem ? it.n : ORB_FULL_NAMES[activeUnit(it)];
+  const button = `<button type="button" class="pick" data-side="${side}" aria-haspopup="dialog" aria-expanded="${browse.side === side}" title="Choose another one">${iconHtml(id)}<span>${esc(name)}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.3 3.5 3.5 3.5-3.5"/></svg></span></button>`;
+  if (!isItem) return `<div class="side">${button}</div>`;
   // The three orbs are always at the top of the start page, so there is nothing to pin.
-  const star = UNITS.some((k) => ORB_IDS[k] === it.id) ? "" : starHtml(it.s, esc(it.n), favourites().has(it.s));
-  return `<div class="side">${iconHtml(it.id)}<h1>${esc(it.n)}${star}</h1></div>`;
+  return `<div class="side"><h1>${button}</h1>${orbOf(id) ? "" : starHtml(it.s, esc(it.n), favourites().has(it.s))}</div>`;
 }
 
 function renderPair(): void {
@@ -132,13 +153,13 @@ function renderPair(): void {
   const leftName = flip ? ORB_NAMES[u] : UNITS.map((k) => (ORB_IDS[k] === it.id ? ORB_NAMES[k] : "")).join("");
   const cls = gap ? "is-none" : it.t === "t" ? "is-few" : "";
 
-  $("pair").innerHTML = `${sideHtml(flip ? "orb" : "item", it, u)}
+  $("pair").innerHTML = `${sideHtml("left")}
     <div class="rate-now ${cls}">
       <label class="ask"><input id="amount" type="text" inputmode="decimal" autocomplete="off" aria-label="Amount" value="${plainNumber(amount)}"><span>${leftName ? `${leftName} ` : ""}${leftName ? "buys" : "is worth"}</span></label>
       <output class="num" id="result" for="amount"></output>
       ${c === null ? "" : `<p class="move">${changeHtml(flip ? invertChange(c) : c)} <span>in 24 h</span></p>`}
     </div>
-    ${sideHtml(flip ? "item" : "orb", it, u)}
+    ${sideHtml("right")}
     <p class="aside" id="aside"></p>
     <div class="facts" id="facts"></div>`;
   writeResult();
@@ -314,6 +335,7 @@ function header(): void {
     onLeague: (next) => {
       league = next;
       latest = null;
+      browse.close();
       void init();
     },
   });
@@ -334,19 +356,35 @@ function renderAll(): void {
 function useLatest(data: LatestDocPayload): void {
   latest = data;
   store = new SeriesStore(league, data.hourId);
-  const slug = item?.s ?? wanted;
-  item = findItem(slug) ?? null;
   header();
+  showItem();
+}
+
+function showItem(): void {
+  item = findItem(wanted) ?? null;
   if (!item) {
     document.title = "DivView";
     showState(
-      `<h1>Not traded here</h1><p>There is no item called “${esc(slug)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${league === "hc" ? "/?league=hc" : "/"}">all items</a>.</p>`,
+      `<h1>Not traded here</h1><p>There is no item called “${esc(wanted)}” on the ${esc(LEAGUE_CONFIG[league].name)} exchange so far. Search for another one above, or go to <a href="${league === "hc" ? "/?league=hc" : "/"}">all items</a>.</p>`,
     );
     return;
   }
+  wanted = item.s;
   document.title = `${item.n} · DivView`;
   syncUrl();
   renderAll();
+}
+
+/** Shows another pair without loading the page again. Candle size and league stay, Back returns. */
+function go(slug: string, next: Omit<Pair, "item"> = { unit: null, flip: false }): void {
+  wanted = slug;
+  unit = next.unit;
+  flip = next.flip;
+  amount = null;
+  extraMonths = 0;
+  history.pushState(null, "", pageUrl());
+  showItem();
+  scrollTo(0, 0);
 }
 
 async function init(): Promise<void> {
@@ -359,6 +397,20 @@ async function init(): Promise<void> {
   }
 }
 
+const browse = mountBrowse($("browse"), {
+  data: () => latest,
+  league: () => league,
+  current: (side) => (item ? sides()[side] : null),
+  anchor: (side) => document.querySelector<HTMLElement>(`[data-side="${side}"]`),
+  onPick: (side, picked) => {
+    const now = sides();
+    const pair = pickSide(now.left, now.right, side, picked.id);
+    go(findItem(pair.item)!.s, pair);
+    document.querySelector<HTMLElement>(`[data-side="${side}"]`)?.focus({ preventScroll: true });
+  },
+});
+
+readUrl();
 initLook();
 renderFooter();
 header();
@@ -368,15 +420,28 @@ focusOnSlash(
     label: "Find an item",
     placeholder: "Search",
     items: () => latest?.items ?? [],
-    onPick: (it) => {
-      location.href = itemHref(it.s, league);
-    },
+    onPick: (it) => go(it.s),
   }),
 );
+
+addEventListener("popstate", () => {
+  const before = league;
+  readUrl();
+  browse.close();
+  amount = null;
+  extraMonths = 0;
+  if (latest && league === before) return showItem();
+  latest = null;
+  item = null;
+  void init();
+});
+
 document.addEventListener("click", (e) => {
   const el = e.target as HTMLElement;
   const tool = el.closest<HTMLElement>("[data-tool]")?.dataset["tool"];
   if (tool) return onTool(tool);
+  const side = el.closest<HTMLElement>("[data-side]")?.dataset["side"];
+  if (side) return browse.toggle(side as Side);
   const star = el.closest<HTMLElement>("[data-fav]");
   if (star) {
     star.setAttribute("aria-pressed", String(toggleFavourite(star.dataset["fav"]!)));
