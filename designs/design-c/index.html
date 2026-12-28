@@ -1,0 +1,21 @@
+<!doctype html><html lang="en" data-look="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DivView: Path of Exile 2 prices by the hour</title>
+<link rel="icon" href="icons/mark.svg"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vollkorn:wght@500&display=swap"><link rel="stylesheet" href="look.css"></head>
+<body><header></header><main><h1 class="sr">Path of Exile 2 prices by the hour</h1><p class="card note">The newest prices are late. These are from 4 hours ago.</p>
+<section class="three rates"></section><div class="seg tabs" role="group" aria-label="Which list"></div><section class="three lists"></section>
+<section class="all"><div class="bar"><h2>All orbs</h2><label class="find"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="search" placeholder="Search" aria-label="Search an orb"></label></div><div class="grid"></div></section></main><footer></footer>
+<script src="../real-data.js"></script><script src="icons.js"></script><script src="look.js"></script><script>
+head(new URLSearchParams(location.search).has('late'));$('footer').innerHTML=FOOT;
+const A=D.anchors;$('.rates').innerHTML=[['div','ex',A.divineInExalted],['chaos','ex',A.chaosInExalted],['div','chaos',A.divineInChaos]].map(([a,b,r])=>{const p=path(r.series,400,60,5);
+  return`<a class="card rate" href="item.html" aria-label="1 ${SHORT[a]} is ${num(r.value)} ${SHORT[b]}"><span class="pair">1 ${icon(ORB[a])} =</span><b><span class="leaf">${num(r.value)}</span>${icon(ORB[b])}</b>${change(r.change24h,'p')}<svg viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true"><path d="${line(p)}L400 60L0 60Z" fill="var(--wash)"/><path d="${line(p)}" fill="none" stroke="var(--gold)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg></a>`}).join('');
+const row=r=>{const u=unitOf(r),none=r.status==='gap'||r[key[u]]==null,n=none?({ex:r.lastKnownPriceEx,div:r.lastKnownPriceDiv})[u]:r[key[u]];
+  return`<a class="row ${none?'none':r.trust==='thin'?'few':''}" href="item.html?item=${r.slug}" title="${esc(r.name)}${none?', no trade this hour':r.trust==='thin'?', few trades':''}">${icon(r.name)}<span>${esc(r.name)}</span>${n==null?'<b class="price">·</b>':priced(n,u)}${change(none?null:r.change24h)}</a>`};
+const rows=D.rows.filter(r=>!Object.values(ORB).includes(r.name)&&r.slug!=='lesser-essence-of-seeking'),top6=[...rows].filter(r=>r.trust==='solid').sort((a,b)=>b.volDiv-a.volDiv).slice(0,6);
+const solid=rows.filter(r=>r.trust==='solid'&&r.change24h!=null),pick=(list,s)=>{const m=[...list,...solid.filter(r=>r.change24h*s>0)];return[...new Map(m.map(r=>[r.name,r])).values()].sort((a,b)=>s*(b.change24h-a.change24h)).slice(0,6)};
+const S={trade:'<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>',up:'<path d="m3 17 6-6 4 4 8-9M15 6h6v6"/>',down:'<path d="m3 7 6 6 4-4 8 9M15 18h6v-6"/>'};
+const L=[['Most traded','trade',top6],['Rising','up',pick(D.movers.risers,1)],['Falling','down',pick(D.movers.fallers,-1)]];
+$('.lists').innerHTML=L.map(([t,s,l],i)=>`<div class="card${i?'':' on'}"><h2><svg viewBox="0 0 24 24">${S[s]}</svg>${t}</h2>${l.map(row).join('')}</div>`).join('');
+$('.tabs').innerHTML=L.map(([t],i)=>`<button aria-pressed="${!i}">${t}</button>`).join('');
+$('.tabs').onclick=e=>{const b=[...$('.tabs').children],n=b.indexOf(e.target.closest('button'));if(n<0)return;b.forEach((x,i)=>x.setAttribute('aria-pressed',i===n));[...$('.lists').children].forEach((x,i)=>x.classList.toggle('on',i===n))};
+const grid=q=>{const l=rows.filter(r=>r.name.toLowerCase().includes(q));$('.grid').innerHTML=l.map(row).join('')||`<p class="empty">Nothing with that name.</p>`};grid('');
+$('.find input').oninput=e=>grid(e.target.value.trim().toLowerCase());addEventListener('keydown',e=>{if(e.key==='/'&&e.target.tagName!=='INPUT'){e.preventDefault();$('.find input').focus()}});
+</script></body></html>
