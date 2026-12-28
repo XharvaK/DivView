@@ -37,27 +37,40 @@ Measured on **2026-12-28** from real cached GGG hours (`Conquerors of Wraeclast`
 
 *(Item icons in `public/icons/`: 653 WebP files, max 108 px, q=78 -> **3,171,792 B** total, **4,857 B** avg; downloaded once and cached long-term.)*
 
-## Exact Measured Collector IO (Emulator `IoCounter`, SC + HC)
+## Measured Phase 4 Vite Build Sizes (`vite v8.4.6`)
+
+| Asset | Raw | Gzip / wire | Notes |
+|---|---:|---:|---|
+| `index.html` + `format.css` + `format.js` + `index.js` | 80,178 B | **22.64 KB** | Start-page shell (`format.js` 14.14 KB incl. icon map) |
+| `item.html` + `item.js` (extra on item page) | 17,403 B | **6.70 KB** | Chart + compare + unit/span controls |
+| `how.html` + `how.js` | 3,098 B | **1.47 KB** | Shared `format.css` + `format.js` |
+| `vollkorn-latin-500-normal.woff2` | 26,072 B | **26.07 KB** | Loaded once (all 7 subsets = 107 KB on disk) |
+| First ~24 visible icons (cold visit) | ~117 KB | **~117 KB** | `public/icons/*.webp`, lazy-loaded below the fold |
+
+**Start-page budget check (code + data, excl. fonts & icons):** `22.64 KB` code + `26.97 KB` `latest/{sc}` `payloadGz` = **`49.61 KB`** (under the `200 KB` limit; `75.68 KB` counting Vollkorn latin 500).
+
+## Exact Measured Collector IO (Emulator `IoCounter`, SC + HC, `WINDOW_HOURS = 48`)
 
 | Scenario | Writes | Reads | Deletes | % of 20k write / 50k read daily cap |
 |---|---:|---:|---:|---|
-| **24 hourly runs + 1 UTC day rollover** | **3,164** | **4,353** | 0 (48 steady state) | **15.8%** writes / **8.7%** reads |
-| **48-hour catch-up (2 UTC rollovers)** | **6,102** | **5,425** | 0 | **30.5%** writes / **10.9%** reads |
+| **24 hourly runs + 1 UTC day rollover** | **3,164** | **5,553** | 0 (48 steady state) | **15.8%** writes / **11.1%** reads |
+| **48-hour catch-up (2 UTC rollovers)** | **6,102** | **5,473** | 0 | **30.5%** writes / **10.9%** reads |
 
 - Hourly ticks write ONLY `latest`, `today`, `state_hours`, and `meta`.
+- `WINDOW_HOURS = 48` keeps the full trailing 24h anchor window for `hourId - 24h` so 24h changes and Rising/Falling movers are accurate.
 - `history` and `daily` are flushed **once per completed UTC day** from `today`, before `today` rolls over.
 
 ## Traffic Comparison: 100 / 1,000 / 10,000 Visitors / Day (REST + `DecompressionStream`)
 
-Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-page views (`today/currency` 12h avg ≈ `31 KB` base64 + `history` ≈ `3 KB` base64), cached in browser until next `:00` UTC (`1.2×` fetches/visit). Shell + Vollkorn 500 woff2 + cached/cold icons measured after Phase 4 build (~150 KB Hosting avg **GUESS** below until build).
+Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-page views (`today/currency` 12h avg ≈ `31 KB` base64 + `history` ≈ `3 KB` base64), cached in browser until next `:00` UTC (`1.2×` fetches/visit). Hosting transfer uses real measured Phase 4 build sizes: **~172 KB** cold (`22.64` shell + `6.70` item + `26.07` Vollkorn latin + `~117` first 24 icons) and **~0 KB** warm (immutable cache); tables below show blended `25%` cold ≈ **`~43 KB`/visit** plus the all-cold floor.
 
 ### Option 1 — Pure Firestore (`latest` + `today` + `history` via REST `payloadGz`)
 
 | Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling |
 |---|---:|---:|---:|---|
-| Reads (uncached: 5/visit + collector) | 4,853 | 9,353 | 54,353 | **~9,130 visitors/day** |
+| Reads (uncached: 5/visit + collector) | 6,053 | 10,553 | 55,553 | **~8,890 visitors/day** |
 | Egress (uncached: `36 + 2×31 + 2×3 = 104 KB`/visit) | ~10 MB | ~104 MB | **~1.04 GB** | **~3,280 visitors/day** (10 GiB/mo!) |
-| Reads (cached until `:00` UTC, `1.2×` fetches: ~2.4/visit + collector) | 4,593 | 6,753 | 28,353 | **~19,000 visitors/day** |
+| Reads (cached until `:00` UTC, `1.2×` fetches: ~2.4/visit + collector) | 5,793 | 7,953 | 29,553 | **~18,500 visitors/day** |
 | Egress (cached until `:00` UTC: `1.2×(36+31) ≈ 80 KB`/visit) | ~8 MB | ~80 MB | **~800 MB** | **~4,260 visitors/day** (10 GiB/mo!) |
 
 ### Option 2 — Pure Static JSON on Firebase Hosting (gzipped, 24 deploys/day)
@@ -66,15 +79,15 @@ Per visit assumption: 1 start-page view (`latest` = `36 KB` base64) + 2 item-pag
 |---|---:|---:|---:|---|
 | Hosting deploys/day | 24 | 24 | 24 | Needs release retention limit |
 | Firestore reads | 0 | 0 | 0 | never |
-| Hosting transfer (27 KB `latest` + 2×23 KB `today` + 2×2.3 KB `hist` = 78 KB + ~150 KB shell/icons **GUESS**) | ~23 MB | ~228 MB | **~2.28 GB** | **~1,580 visitors/day** (360 MB/day!) |
+| Hosting transfer (78 KB data + ~43 KB blended shell/icons = ~121 KB/visit) | ~12 MB | ~121 MB | **~1.21 GB** | **~2,975 visitors/day** (~1,440 all-cold, 360 MB/day!) |
 
 ### Option 3 — Hybrid (Recommended: `latest` + `today` + `meta` in Firestore gzip `Bytes`; closed months as static JSON on Hosting)
 
 | Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling |
 |---|---:|---:|---:|---|
-| Firestore reads (cached until `:00` UTC, ~2.4/visit + collector) | 4,593 | 6,753 | 28,353 | **~19,000 visitors/day** |
+| Firestore reads (cached until `:00` UTC, ~2.4/visit + collector) | 5,793 | 7,953 | 29,553 | **~18,500 visitors/day** |
 | Firestore egress (`1.2× (36 + 31) ≈ 80 KB`/visit) | **~8 MB** | **~80 MB** | **~800 MB** | **~4,260 visitors/day** (10 GiB/mo!) |
-| Hosting transfer (~150 KB shell/icons **GUESS** + 2×2.3 KB static `history`) | ~15.5 MB | ~155 MB | **~1.55 GB** | **~2,320 visitors/day** (360 MB/day!) |
+| Hosting transfer (~43 KB blended shell/icons + 2×2.3 KB static `history` = ~48 KB/visit) | ~4.8 MB | ~48 MB | **~480 MB** | **~7,500 visitors/day** (~2,030 all-cold, 360 MB/day!) |
 | Hosting deploys/day | 0 (1/mo) | 0 (1/mo) | 0 (1/mo) | never |
 
 Moving to gzip `payloadGz` + dropping unused row sparklines raised the Firestore egress free ceiling from **~1,040** to **~4,260 visitors/day** (and `latest/{sc}` wire size fell **8×** from `297 KB` raw to `36 KB` base64).

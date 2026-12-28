@@ -37,7 +37,7 @@ import {
 const ANCHOR_ID_SET = new Set<string>(ANCHOR_LIST);
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
 const STATE_RETENTION_HOURS = 48;
-const WINDOW_HOURS = 24;
+const WINDOW_HOURS = 48;
 const BATCH_LIMIT = 400;
 const GAP_SKIP_AFTER_SECONDS = 6 * 3600;
 const GAP_RETRY_INTERVAL_MS = 24 * 3600 * 1000;
@@ -554,7 +554,7 @@ export async function processValidatedHour(
 
     leaguesWritten.push(league);
 
-    // Load trailing 23 prior hours (use in-run cache when catching up multiple hours).
+    // Load trailing 47 prior hours (use in-run cache when catching up multiple hours).
     let prior = opts.stateCache?.get(league);
     if (!prior) {
       prior = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);

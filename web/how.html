@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-look="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>How it works · DivView</title>
+  <link rel="icon" href="/icons/mark.svg" />
+</head>
+<body>
+  <header id="site-header"></header>
+  <main class="how-wrap">
+    <h1 class="how-title">How it works</h1>
+    <section class="card how-card">
+      <h2>Where the numbers come from</h2>
+      <p>Every hour, DivView reads Grinding Gear Games' public Currency Exchange feed. Each finished hour contains the total amount traded for every market pair, never minute or live prices. The running hour is not published until it closes.</p>
+    </section>
+    <section class="card how-card">
+      <h2>How a price is made</h2>
+      <p>Inside one market, the hourly price is total currency traded divided by total items traded. That is the true average of completed trades in that hour, not asking prices.</p>
+      <p>The three main rates (Divine to Exalted, Chaos to Exalted, Divine to Chaos) each come from their own market and are never forced to match. Going from Divine through Chaos to Exalted can differ by a few percent from trading Divine straight for Exalted.</p>
+      <p>Every other item uses the main market (Divine, Chaos, or Exalted) that had trades in the most different hours of the last 24, with volume in Divine breaking ties.</p>
+    </section>
+    <section class="card how-card">
+      <h2>Grey prices, gaps, and unusual trades</h2>
+      <p>An item with less than 25 Divine of volume in an hour is shown in grey because thin markets swing widely. If the chosen market had no trade in an hour, the chart leaves a gap and the list shows the last known price greyer with its age.</p>
+      <p>Prices more than 5 times away from the item's own 24-hour median are marked unusual and left out of Rising, Falling, and the chart's vertical scale.</p>
+    </section>
+    <section class="card how-card">
+      <h2>What this page cannot know</h2>
+      <p>There are no open or close prices per hour, so hourly charts are lines with volume bars, never candles. Rare items and unique gear are not on the Currency Exchange feed.</p>
+    </section>
+    <section class="card how-card">
+      <h2>Item icons</h2>
+      <p>Item icons are derived from RePoE's <code>visual_identity.dds_file</code> list via <code>https://image.ggpk.exposed</code>, resized to at most 108 px WebP, downloaded once, and served locally from one folder. Icons belong to Grinding Gear Games.</p>
+    </section>
+  </main>
+  <footer id="site-footer"></footer>
+  <script type="module" src="../src/web/how.ts"></script>
+</body>
+</html>

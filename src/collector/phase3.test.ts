@@ -204,6 +204,14 @@ test("48-hour catch-up (SC + HC) crosses 2 UTC midnights cleanly and reports IO"
   const report = await checkStoredData(adminDb);
   assert.equal(report.ok, true, JSON.stringify(report));
   assert.equal(report.hoursChecked, 48);
+
+  const latest = decodeDocPayload<LatestDocPayload>(
+    (await adminDb.doc("latest/conquerors-of-wraeclast").get()).data(),
+  );
+  assert.ok(latest !== null, "Expected latest SC doc");
+  assert.ok(latest.anchors.divEx.c24 !== null, "Expected 24h change on divEx anchor");
+  assert.ok(latest.movers.up.length > 0, "Expected populated Rising movers");
+  assert.ok(latest.movers.down.length > 0, "Expected populated Falling movers");
 });
 
 test("halfway crash during daily flush recovers idempotently on next run", async () => {

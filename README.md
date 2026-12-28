@@ -7,12 +7,17 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 ## Quick start (Windows)
 
 ```powershell
-npm install
-npm test
-firebase emulators:exec --only firestore --project demo-divview "npm run test:phase3"
+# 1. Start local Firestore emulator (keep open)
+firebase emulators:start --only firestore --project demo-divview
+
+# 2. Seed cached 48-hour data into the emulator
+npm run seed:emulator
+
+# 3. Build and serve locally against the emulator
+$env:VITE_FIRESTORE_EMULATOR_HOST="127.0.0.1:8080"; $env:VITE_FIREBASE_PROJECT_ID="demo-divview"; npm run build; npm run preview
 ```
 
-Run `npm run typecheck` to verify strict TypeScript types.
+Tests and checks: `npm run typecheck`, `npm run typecheck:web`, `npm test`, and `firebase emulators:exec --only firestore --project demo-divview "npm run test:phase3"`.
 Run `npm run icons:download` once to populate `public/icons/`.
 
 ## Item icons
