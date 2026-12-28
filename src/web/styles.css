@@ -115,6 +115,8 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-pressed="true"] { color: var(--gold); box-shadow: inset 0 -1.5px 0 var(--gold); }
 .tabs button:disabled { opacity: 0.45; cursor: default; }
+.hc-tab { display: inline-flex; align-items: center; gap: 0.28rem; }
+.hc-icon { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
 .round {
   width: 2.5rem; height: 2.5rem; margin-right: -0.6rem;

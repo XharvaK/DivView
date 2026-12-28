@@ -34,6 +34,8 @@ const MOON_SVG =
   `<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>`;
 const SUN_SVG =
   `<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>`;
+const SKULL_SVG =
+  `<svg class="hc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7.5 7.5 0 0 0-7.5 7.5c0 2.5 1.2 4.6 3 5.9V19a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5v-2.6c1.8-1.3 3-3.4 3-5.9A7.5 7.5 0 0 0 12 3Z"/><circle cx="9.2" cy="11.2" r="1.4"/><circle cx="14.8" cy="11.2" r="1.4"/><path d="M10 17.2v3.3M14 17.2v3.3"/></svg>`;
 
 export const FOOT_HTML =
   `<span>Average of real trades, once an hour. <a href="/how">How it works</a></span><span>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>`;
@@ -182,8 +184,8 @@ export function renderHeader(opts: HeaderOptions): void {
       <div class="head-right">
         <p class="league-line"><b></b><span></span></p>
         <div class="tabs" role="group" aria-label="League">
-          <button type="button" data-league="sc">Softcore</button>
-          <button type="button" data-league="hc">Hardcore</button>
+          <button type="button" data-league="sc" aria-label="Softcore" title="Softcore">SC</button>
+          <button type="button" data-league="hc" class="hc-tab" aria-label="Hardcore" title="Hardcore">${SKULL_SVG}HC</button>
         </div>
         <button type="button" class="round" id="look-btn" aria-label="Switch between light and dark">${MOON_SVG}${SUN_SVG}</button>
       </div>`;
