@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { computeLeagueHour, extractPairQuote, isPrivateLeague } from "./pricing.ts";
+import { ANCHOR_IDS, type RawMarketRecord } from "./types.ts";
+
+const LEAGUE = "Conquerors of Wraeclast";
+const TEST_ITEM = "Metadata/Items/Currency/CurrencyTestOrb";
+
+const REAL_DIV_EX_RECORD: RawMarketRecord = {
+  league: LEAGUE,
+  market_id:
+    "Metadata/Items/Currency/CurrencyModValues|Metadata/Items/Currency/CurrencyAddModToRare",
+  market_pair: [ANCHOR_IDS.DIVINE, ANCHOR_IDS.EXALTED],
+  volume_traded: {
+    [ANCHOR_IDS.DIVINE]: 16364,
+    [ANCHOR_IDS.EXALTED]: 5641713,
+  },
+  lowest_stock: {
+    [ANCHOR_IDS.DIVINE]: 2551,
+    [ANCHOR_IDS.EXALTED]: 943980,
+  },
+  highest_stock: {
+    [ANCHOR_IDS.DIVINE]: 3153,
+    [ANCHOR_IDS.EXALTED]: 1019269,
+  },
+  lowest_ratio: {
+    [ANCHOR_IDS.DIVINE]: 1,
+    [ANCHOR_IDS.EXALTED]: 352,
+  },
+  highest_ratio: {
+    [ANCHOR_IDS.DIVINE]: 1,
+    [ANCHOR_IDS.EXALTED]: 305,
+  },
+};
+
+test("real Divine/Exalted record yields 344.76 Exalted and sorts inverted ratio names", () => {
+  const quote = extractPairQuote(
+    REAL_DIV_EX_RECORD,
+    ANCHOR_IDS.DIVINE,
+    ANCHOR_IDS.EXALTED,
+  );
+  assert.ok(quote !== null);
+  assert.equal(quote.price, 5641713 / 16364);
+  assert.equal(Number(quote.price.toFixed(2)), 344.76);
+  // lowest_ratio holds 352 and highest_ratio holds 305 in this record
+  assert.equal(quote.min, 305);
+  assert.equal(quote.max, 352);
+  assert.equal(quote.baseVolume, 16364);
+  assert.equal(quote.quoteVolume, 5641713);
+});
+
+test("both directions of market_pair yield identical price, extremes, and volume", () => {
+  const reversed: RawMarketRecord = {
+    ...REAL_DIV_EX_RECORD,
+    market_id: `${ANCHOR_IDS.EXALTED}|${ANCHOR_IDS.DIVINE}`,
+    market_pair: [ANCHOR_IDS.EXALTED, ANCHOR_IDS.DIVINE],
+  };
+
+  const forwardQuote = extractPairQuote(
+    REAL_DIV_EX_RECORD,
+    ANCHOR_IDS.DIVINE,
+    ANCHOR_IDS.EXALTED,
+  );
+  const reverseQuote = extractPairQuote(
+    reversed,
+    ANCHOR_IDS.DIVINE,
+    ANCHOR_IDS.EXALTED,
+  );
+
+  assert.ok(forwardQuote);
+  assert.ok(reverseQuote);
+  assert.deepEqual(reverseQuote, forwardQuote);
+});
+
+test("no trades (zero on both sides) returns null and never creates a zero price", () => {
+  const zeroRecord: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${TEST_ITEM}|${ANCHOR_IDS.EXALTED}`,
+    market_pair: [TEST_ITEM, ANCHOR_IDS.EXALTED],
+    volume_traded: {
+      [TEST_ITEM]: 0,
+      [ANCHOR_IDS.EXALTED]: 0,
+    },
+    lowest_ratio: { [TEST_ITEM]: 1, [ANCHOR_IDS.EXALTED]: 10 },
+    highest_ratio: { [TEST_ITEM]: 1, [ANCHOR_IDS.EXALTED]: 10 },
+  };
+
+  assert.equal(extractPairQuote(zeroRecord, TEST_ITEM, ANCHOR_IDS.EXALTED), null);
+
+  const snapshot = computeLeagueHour(1766926800, LEAGUE, [REAL_DIV_EX_RECORD, zeroRecord]);
+  assert.equal(snapshot.items[TEST_ITEM], undefined);
+  assert.equal(snapshot.unpricedItems.includes(TEST_ITEM), false);
+});
+
+test("one side zero in volume_traded returns null and never divides by zero", () => {
+  const oneZeroA: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${TEST_ITEM}|${ANCHOR_IDS.EXALTED}`,
+    market_pair: [TEST_ITEM, ANCHOR_IDS.EXALTED],
+    volume_traded: {
+      [TEST_ITEM]: 0,
+      [ANCHOR_IDS.EXALTED]: 500,
+    },
+  };
+  const oneZeroB: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${TEST_ITEM}|${ANCHOR_IDS.CHAOS}`,
+    market_pair: [TEST_ITEM, ANCHOR_IDS.CHAOS],
+    volume_traded: {
+      [TEST_ITEM]: 10,
+      [ANCHOR_IDS.CHAOS]: 0,
+    },
+  };
+
+  assert.equal(extractPairQuote(oneZeroA, TEST_ITEM, ANCHOR_IDS.EXALTED), null);
+  assert.equal(extractPairQuote(oneZeroB, TEST_ITEM, ANCHOR_IDS.CHAOS), null);
+});
+
+test("deep market against Divine beats thin absurd market against Exalted", () => {
+  const thinAbsurd: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${TEST_ITEM}|${ANCHOR_IDS.EXALTED}`,
+    market_pair: [TEST_ITEM, ANCHOR_IDS.EXALTED],
+    volume_traded: {
+      [TEST_ITEM]: 1,
+      [ANCHOR_IDS.EXALTED]: 99999,
+    },
+  };
+  const deepDivine: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${TEST_ITEM}|${ANCHOR_IDS.DIVINE}`,
+    market_pair: [TEST_ITEM, ANCHOR_IDS.DIVINE],
+    volume_traded: {
+      [TEST_ITEM]: 500,
+      [ANCHOR_IDS.DIVINE]: 1000,
+    },
+  };
+
+  const snapshot = computeLeagueHour(
+    1766926800,
+    LEAGUE,
+    [REAL_DIV_EX_RECORD, thinAbsurd, deepDivine],
+    { solidMinVolDiv: 10 },
+  );
+  const item = snapshot.items[TEST_ITEM];
+  assert.ok(item !== undefined);
+  assert.equal(item.sourceAnchor, ANCHOR_IDS.DIVINE);
+  assert.equal(item.priceInDivine, 2);
+  assert.equal(item.priceInExalted, 2 * (5641713 / 16364));
+  assert.equal(item.trust, "solid");
+  assert.equal(item.altMarkets.length, 1);
+  assert.equal(item.altMarkets[0]?.anchorId, ANCHOR_IDS.EXALTED);
+});
+
+test("anchor triangular gap is preserved without forcing rates to match", () => {
+  const divEx: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${ANCHOR_IDS.DIVINE}|${ANCHOR_IDS.EXALTED}`,
+    market_pair: [ANCHOR_IDS.DIVINE, ANCHOR_IDS.EXALTED],
+    volume_traded: { [ANCHOR_IDS.DIVINE]: 100, [ANCHOR_IDS.EXALTED]: 30000 },
+  };
+  const chaosEx: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${ANCHOR_IDS.CHAOS}|${ANCHOR_IDS.EXALTED}`,
+    market_pair: [ANCHOR_IDS.CHAOS, ANCHOR_IDS.EXALTED],
+    volume_traded: { [ANCHOR_IDS.CHAOS]: 1000, [ANCHOR_IDS.EXALTED]: 10000 },
+  };
+  const divChaos: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${ANCHOR_IDS.DIVINE}|${ANCHOR_IDS.CHAOS}`,
+    market_pair: [ANCHOR_IDS.DIVINE, ANCHOR_IDS.CHAOS],
+    volume_traded: { [ANCHOR_IDS.DIVINE]: 50, [ANCHOR_IDS.CHAOS]: 1600 },
+  };
+
+  const snapshot = computeLeagueHour(1766926800, LEAGUE, [divEx, chaosEx, divChaos]);
+  assert.equal(snapshot.anchors.divineInExalted?.priceInAnchor, 300);
+  assert.equal(snapshot.anchors.chaosInExalted?.priceInAnchor, 10);
+  assert.equal(snapshot.anchors.divineInChaos?.priceInAnchor, 32);
+  const gap = snapshot.anchors.triangleGapPct;
+  assert.ok(gap !== null);
+  assert.ok(Math.abs(gap - ((32 * 10) / 300 - 1) * 100) < 1e-9);
+
+  // Divine keeps its own direct rates in both Exalted and Chaos.
+  assert.equal(snapshot.items[ANCHOR_IDS.DIVINE]?.priceInExalted, 300);
+  assert.equal(snapshot.items[ANCHOR_IDS.DIVINE]?.priceInChaos, 32);
+});
+
+test("private leagues with (PL12345) are skipped", () => {
+  const plName = "Conquerors of Wraeclast (PL12345)";
+  assert.equal(isPrivateLeague(plName), true);
+  assert.equal(isPrivateLeague(LEAGUE), false);
+
+  const plRecord: RawMarketRecord = {
+    ...REAL_DIV_EX_RECORD,
+    league: plName,
+  };
+  const snapshot = computeLeagueHour(1766926800, plName, [plRecord]);
+  assert.equal(snapshot.anchors.divineInExalted, null);
+  assert.equal(Object.keys(snapshot.items).length, 0);
+});
+
+test("traded item without a direct anchor market is recorded in unpricedItems", () => {
+  const nonAnchorA = "Metadata/Items/Currency/NonAnchorA";
+  const nonAnchorB = "Metadata/Items/Currency/NonAnchorB";
+  const rec: RawMarketRecord = {
+    league: LEAGUE,
+    market_id: `${nonAnchorA}|${nonAnchorB}`,
+    market_pair: [nonAnchorA, nonAnchorB],
+    volume_traded: { [nonAnchorA]: 10, [nonAnchorB]: 20 },
+  };
+  const snapshot = computeLeagueHour(1766926800, LEAGUE, [REAL_DIV_EX_RECORD, rec]);
+  assert.equal(snapshot.items[nonAnchorA], undefined);
+  assert.equal(snapshot.items[nonAnchorB], undefined);
+  assert.deepEqual(snapshot.unpricedItems, [nonAnchorA, nonAnchorB]);
+});
