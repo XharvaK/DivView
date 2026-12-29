@@ -291,11 +291,11 @@ export class CandleChart {
   private setView(offset: number, count: number): boolean {
     const n = this.data?.candles.length ?? 0;
     const nextCount = clamp(count, Math.min(MIN_SLOTS, this.maxCount()), this.maxCount());
-    const maxOffset = n < MIN_FILL ? Math.max(0, n - nextCount) : n - nextCount;
+    const maxOffset = Math.max(0, n - nextCount);
     const keep = Math.max(2, Math.floor(nextCount * 0.15));
     const lp = this.lastPriced;
     const maxStart = lp >= 0 ? Math.max(0, lp - (keep - 1)) : Math.max(0, n - keep);
-    const minOffset = Math.min(maxOffset, Math.min(0, n - nextCount - maxStart));
+    const minOffset = Math.min(0, n - nextCount - maxStart);
     const nextOffset = clamp(offset, minOffset, maxOffset);
     const changed = Math.abs(nextCount - this.count) > 1e-6 || Math.abs(nextOffset - this.offset) > 1e-6;
     this.count = nextCount;
