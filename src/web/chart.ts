@@ -1,4 +1,4 @@
-import { niceTicks, type Candle, type Interval } from "../shared/candles.ts";
+import { niceTicks, slotBounds, slotIndexAt, type Candle, type Interval, type SlotBounds } from "../shared/candles.ts";
 import { esc, fmtCompact, fmtNum, formatLocalTime } from "./format.ts";
 
 export interface ChartData {
@@ -56,7 +56,7 @@ function dayLabel(tsSec: number, weekday = true): string {
   });
 }
 
-function spanLabel(c: Candle, interval: Interval): string {
+function spanLabel(c: SlotBounds, interval: Interval): string {
   if (interval === "1w") {
     const [from, to] = [dayLabel(c.tsSec, false), dayLabel(c.endSec - 1, false)];
     return from === to ? from : `${from} to ${to}`;
@@ -70,9 +70,10 @@ export class CandleChart {
   private readonly svg: SVGSVGElement;
   private readonly readout: HTMLElement;
   private data: ChartData | null = null;
-  /** Visible slots, and how many slots the right edge is away from the newest candle. */
+  /** Visible slots, and how many slots the right edge is away from the newest candle (negative = empty future slots). */
   private count = 0;
   private offset = 0;
+  private lastPriced = -1;
   private hover: { index: number; y: number | null } | null = null;
   private readonly pointers = new Map<number, { x: number; y: number }>();
   private gesture: { x: number; offset: number; count: number; dist: number; moved: boolean } | null = null;
@@ -132,6 +133,7 @@ export class CandleChart {
   update(data: ChartData): void {
     const same = this.data?.key === data.key;
     this.data = data;
+    this.lastPriced = data.candles.findLastIndex((c) => c.close !== null || c.unusual !== null);
     const prices = data.candles.flatMap((c) => (c.close === null ? [] : [c.high!, c.low!, c.close]));
     this.labelChars = prices.reduce((max, v) => Math.max(max, fmtNum(v).length), 0);
     if (same) {
@@ -148,6 +150,7 @@ export class CandleChart {
   clearUnless(key: string): void {
     if (!this.data || this.data.key === key) return;
     this.data = null;
+    this.lastPriced = -1;
     this.hover = null;
     this.measure = null;
     this.measuring = null;
@@ -173,14 +176,18 @@ export class CandleChart {
 
   /** The candle's own price when the pointer is close to one, otherwise exactly where it points. */
   private spotAt(x: number, y: number): Spot {
-    const c = this.data!.candles[this.indexAt(x)]!;
-    let price = this.priceAt?.(y) ?? c.close ?? 0;
-    let best = SNAP;
-    for (const v of [c.close, c.open, c.high, c.low]) {
-      const away = v === null || !this.heightOf ? Infinity : Math.abs(this.heightOf(v) - y);
-      if (away < best) [best, price] = [away, v!];
+    const i = this.indexAt(x);
+    const c = this.data!.candles[i];
+    const tsSec = c ? c.tsSec : slotBounds(this.data!.candles, this.data!.interval, i).tsSec;
+    let price = this.priceAt?.(y) ?? c?.close ?? 0;
+    if (c) {
+      let best = SNAP;
+      for (const v of [c.close, c.open, c.high, c.low]) {
+        const away = v === null || !this.heightOf ? Infinity : Math.abs(this.heightOf(v) - y);
+        if (away < best) [best, price] = [away, v!];
+      }
     }
-    return { tsSec: c.tsSec, price };
+    return { tsSec, price };
   }
 
   private moveMeasure(p: { x: number; y: number }): void {
@@ -203,12 +210,13 @@ export class CandleChart {
   /** Last known price at a candle, for measuring with the keyboard. */
   private closeSpot(index: number): Spot | null {
     const c = this.data!.candles;
-    for (let i = index; i >= 0; i--) if (c[i]!.close !== null) return { tsSec: c[index]!.tsSec, price: c[i]!.close! };
+    const idx = Math.min(index, c.length - 1);
+    for (let i = idx; i >= 0; i--) if (c[i]!.close !== null) return { tsSec: c[idx]!.tsSec, price: c[i]!.close! };
     return null;
   }
 
   private indexOf(tsSec: number): number {
-    return this.data!.candles.findLastIndex((c) => c.tsSec <= tsSec);
+    return slotIndexAt(this.data!.candles, this.data!.interval, tsSec);
   }
 
   private drawMeasure(f: Frame, yOf: (v: number) => number): string {
@@ -217,7 +225,7 @@ export class CandleChart {
     const [i, j] = [this.indexOf(m.from.tsSec), this.indexOf(m.to.tsSec)];
     const [x1, x2] = [f.xOf(i), f.xOf(j)];
     const [y1, y2] = [yOf(m.from.price), yOf(m.to.price)];
-    const pct = (m.to.price / m.from.price - 1) * 100;
+    const pct = m.from.price > 0 ? (m.to.price / m.from.price - 1) * 100 : 0;
     const cls = y2 <= y1 ? "rise" : "fall";
     const left = Math.min(x1, x2);
     const width = Math.abs(x2 - x1);
@@ -258,23 +266,37 @@ export class CandleChart {
   }
 
   private maxCount(): number {
-    return Math.max(MIN_FILL, Math.min(this.data?.candles.length ?? 0, Math.floor(this.plotWidth / 3.5)));
+    const n = this.data?.candles.length ?? 0;
+    const cap = Math.floor(this.plotWidth / 3.5);
+    return Math.max(MIN_FILL, Math.min(n < MIN_FILL ? n : Math.ceil(n * 2), cap));
+  }
+
+  private defaultFuture(count: number): number {
+    const n = this.data?.candles.length ?? 0;
+    return n < MIN_FILL ? 0 : Math.max(2, Math.round(count * 0.14));
   }
 
   private defaultCount(): number {
     const n = this.data?.candles.length ?? 0;
     const roomy = Math.round(this.plotWidth / (this.width < 520 ? 9 : 16));
-    return clamp(Math.min(n, clamp(roomy, 30, 84)), MIN_FILL, this.maxCount());
+    const target = n < MIN_FILL ? n : Math.min(Math.round(n * 1.16), clamp(roomy, 30, 84));
+    return clamp(target, MIN_FILL, this.maxCount());
   }
 
   private reset(): void {
-    this.setView(0, this.defaultCount());
+    const count = this.defaultCount();
+    this.setView(-this.defaultFuture(count), count);
   }
 
   private setView(offset: number, count: number): boolean {
     const n = this.data?.candles.length ?? 0;
     const nextCount = clamp(count, Math.min(MIN_SLOTS, this.maxCount()), this.maxCount());
-    const nextOffset = clamp(offset, 0, Math.max(0, n - nextCount));
+    const maxOffset = n < MIN_FILL ? Math.max(0, n - nextCount) : n - nextCount;
+    const keep = Math.max(2, Math.floor(nextCount * 0.15));
+    const lp = this.lastPriced;
+    const maxStart = lp >= 0 ? Math.max(0, lp - (keep - 1)) : Math.max(0, n - keep);
+    const minOffset = Math.min(maxOffset, Math.min(0, n - nextCount - maxStart));
+    const nextOffset = clamp(offset, minOffset, maxOffset);
     const changed = Math.abs(nextCount - this.count) > 1e-6 || Math.abs(nextOffset - this.offset) > 1e-6;
     this.count = nextCount;
     this.offset = nextOffset;
@@ -295,9 +317,11 @@ export class CandleChart {
   }
 
   private indexAt(x: number): number {
-    const n = this.data?.candles.length ?? 0;
-    const i = Math.floor(this.startSlot() + (x / this.plotWidth) * this.count);
-    return clamp(i, Math.max(0, Math.ceil(this.startSlot() - 0.5)), n - 1);
+    const start = this.startSlot();
+    const lo = Math.max(0, Math.ceil(start - 0.5));
+    const hi = Math.max(lo, Math.floor(start + this.count - 0.5));
+    const i = Math.floor(start + (x / this.plotWidth) * this.count);
+    return clamp(i, lo, hi);
   }
 
   // ---------------------------------------------------------------- input
@@ -414,7 +438,7 @@ export class CandleChart {
     if (!this.data) return;
     if (e.key !== "Shift") this.svg.classList.remove("by-pointer");
     const last = this.data.candles.length - 1;
-    const at = this.hover?.index ?? last;
+    const at = Math.min(this.hover?.index ?? last, last);
     let to: number | null = null;
     if (e.key === "ArrowLeft") to = at - (this.hover ? 1 : 0);
     else if (e.key === "ArrowRight") to = at + 1;
@@ -483,11 +507,12 @@ export class CandleChart {
     const xOf = (i: number): number => (i - start + 0.5) * cell;
     const first = Math.max(0, Math.floor(start));
     const last = Math.min(n - 1, Math.ceil(start + this.count) - 1);
+    const lastSlot = Math.max(last, Math.ceil(start + this.count) - 1);
     const hasVol = data.candles.some((c) => c.volDiv > 0);
     const volH = hasVol ? Math.round(H * 0.11) : 0;
     const bottom = H - AXIS_BOTTOM;
     const plotBottom = bottom - volH - (hasVol ? 30 : 12);
-    const frame = { W, H, w, cell, xOf, first, last, volH, bottom, plotBottom };
+    const frame = { W, H, w, cell, xOf, first, last, lastSlot, volH, bottom, plotBottom };
 
     this.svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const body = this.drawCandles(data, frame);
@@ -502,10 +527,11 @@ export class CandleChart {
 
   private timeAxis(data: ChartData, f: Frame): string {
     const c = data.candles;
-    const day = (i: number): string => new Date(c[i]!.tsSec * 1000).toDateString();
+    const tsOf = (i: number): number => (i < c.length ? c[i]!.tsSec : slotBounds(c, data.interval, i).tsSec);
+    const day = (i: number): string => new Date(tsOf(i) * 1000).toDateString();
     const startsNew = (i: number, unitOf: (i: number) => string | number): boolean =>
       i === 0 || unitOf(i) !== unitOf(i - 1);
-    const at = (i: number): Date => new Date(c[i]!.tsSec * 1000);
+    const at = (i: number): Date => new Date(tsOf(i) * 1000);
     const month = (i: number): number => at(i).getMonth();
     const week = (i: number): number => {
       const d = at(i);
@@ -531,7 +557,7 @@ export class CandleChart {
 
     let out = "";
     let lastX = -Infinity;
-    for (let i = f.first; i <= f.last; i++) {
+    for (let i = f.first; i <= f.lastSlot; i++) {
       const isDay = startsNew(i, day);
       const x = f.xOf(i) - f.cell / 2;
       const showsDays = perSlotHours < 24 && f.cell * (24 / perSlotHours) >= 26;
@@ -543,8 +569,8 @@ export class CandleChart {
       const strong = !intraday || (isDay && i > 0);
       const text =
         intraday && !(isDay && i > 0)
-          ? formatLocalTime(c[i]!.tsSec)
-          : dayLabel(c[i]!.tsSec, level[0] <= 48 && f.W >= 520);
+          ? formatLocalTime(tsOf(i))
+          : dayLabel(tsOf(i), level[0] <= 48 && f.W >= 520);
       const half = text.length * 3.9;
       const tx = clamp(perSlotHours >= 24 || !strong ? f.xOf(i) : x + half + 7, half, f.w - half);
       if (tx - half < lastX + 12 || f.xOf(i) < 0 || f.xOf(i) > f.w) continue;
@@ -669,10 +695,10 @@ export class CandleChart {
 
   private crosshair(data: ChartData, f: Frame, priceAt: (y: number) => string): string {
     const h = this.hover;
-    if (!h || h.index < f.first || h.index > f.last) return "";
-    const c = data.candles[h.index]!;
+    if (!h || h.index < f.first || h.index > f.lastSlot) return "";
+    const tsSec = h.index < data.candles.length ? data.candles[h.index]!.tsSec : slotBounds(data.candles, data.interval, h.index).tsSec;
     const x = clamp(f.xOf(h.index), 0, f.w);
-    const text = data.interval === "1h" || data.interval === "4h" ? `${dayLabel(c.tsSec)}, ${formatLocalTime(c.tsSec)}` : dayLabel(c.tsSec);
+    const text = data.interval === "1h" || data.interval === "4h" ? `${dayLabel(tsSec)}, ${formatLocalTime(tsSec)}` : dayLabel(tsSec);
     const tw = text.length * 7.6 + 18;
     const tx = clamp(x, tw / 2, f.w - tw / 2);
     const showY = h.y !== null && h.y >= PAD_TOP && h.y <= f.plotBottom;
@@ -683,6 +709,14 @@ export class CandleChart {
 
   private writeReadout(data: ChartData): void {
     const n = data.candles.length;
+    if (this.hover && this.hover.index >= n) {
+      const slot = slotBounds(data.candles, data.interval, this.hover.index);
+      const firstFuture = slotBounds(data.candles, data.interval, n).tsSec;
+      const stepSec = { "1h": 3600, "4h": 14_400, "1d": 86_400, "1w": 604_800 }[data.interval];
+      const ahead = howLong(slot.tsSec - (firstFuture - stepSec));
+      this.readout.innerHTML = `<b>${esc(spanLabel(slot, data.interval))}</b><span>${ahead} ahead</span>`;
+      return;
+    }
     const index = this.hover ? this.hover.index : data.candles.findLastIndex((c) => c.close !== null);
     const c = data.candles[clamp(index, 0, n - 1)]!;
     const when = `<b>${esc(spanLabel(c, data.interval))}</b>`;
@@ -714,6 +748,7 @@ interface Frame {
   xOf: (i: number) => number;
   first: number;
   last: number;
+  lastSlot: number;
   volH: number;
   bottom: number;
   plotBottom: number;

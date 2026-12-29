@@ -95,6 +95,63 @@ export function buildCandles(points: readonly HourPoint[], interval: Interval): 
   return out;
 }
 
+export interface SlotBounds {
+  tsSec: number;
+  endSec: number;
+}
+
+const STEP_SEC: Readonly<Record<Interval, number>> = {
+  "1h": 3600,
+  "4h": 14_400,
+  "1d": 86_400,
+  "1w": 604_800,
+};
+
+/** Time range of a candle slot, including empty future slots past `candles.length - 1`. */
+export function slotBounds(candles: readonly Candle[], interval: Interval, index: number): SlotBounds {
+  if (index < candles.length) {
+    const c = candles[Math.max(0, index)]!;
+    return { tsSec: c.tsSec, endSec: c.endSec };
+  }
+  const last = candles[candles.length - 1]!;
+  const k = index - (candles.length - 1);
+  if (interval === "1h") {
+    const tsSec = last.tsSec + k * 3600;
+    return { tsSec, endSec: tsSec + 3600 };
+  }
+  const d = new Date(last.tsSec * 1000);
+  if (interval === "4h") {
+    const baseHour = Math.floor(d.getHours() / 4) * 4;
+    const tsSec = new Date(d.getFullYear(), d.getMonth(), d.getDate(), baseHour + k * 4, 0, 0, 0).getTime() / 1000;
+    const endSec = new Date(d.getFullYear(), d.getMonth(), d.getDate(), baseHour + (k + 1) * 4, 0, 0, 0).getTime() / 1000;
+    return { tsSec, endSec };
+  }
+  if (interval === "1d") {
+    const tsSec = new Date(d.getFullYear(), d.getMonth(), d.getDate() + k, 0, 0, 0, 0).getTime() / 1000;
+    const endSec = new Date(d.getFullYear(), d.getMonth(), d.getDate() + k + 1, 0, 0, 0, 0).getTime() / 1000;
+    return { tsSec, endSec };
+  }
+  const monOffset = (d.getDay() + 6) % 7;
+  const tsSec = new Date(d.getFullYear(), d.getMonth(), d.getDate() - monOffset + k * 7, 0, 0, 0, 0).getTime() / 1000;
+  const endSec = new Date(d.getFullYear(), d.getMonth(), d.getDate() - monOffset + (k + 1) * 7, 0, 0, 0, 0).getTime() / 1000;
+  return { tsSec, endSec };
+}
+
+/** Slot index for a timestamp, including empty future slots past `candles.length - 1`. */
+export function slotIndexAt(candles: readonly Candle[], interval: Interval, tsSec: number): number {
+  if (candles.length === 0) return -1;
+  const n = candles.length;
+  const last = candles[n - 1]!;
+  if (tsSec <= last.tsSec) return candles.findLastIndex((c) => c.tsSec <= tsSec);
+  const firstFuture = slotBounds(candles, interval, n).tsSec;
+  if (tsSec < firstFuture) return n - 1;
+  const stepSec = STEP_SEC[interval];
+  let idx = n + Math.floor((tsSec - firstFuture) / stepSec);
+  while (idx > n && slotBounds(candles, interval, idx).tsSec > tsSec) idx--;
+  while (slotBounds(candles, interval, idx + 1).tsSec <= tsSec) idx++;
+  return idx;
+}
+
 /** Round axis steps (1, 2, 2.5, 5 × 10ⁿ) inside [lo, hi], as close to `target` lines as possible. */
 export function niceTicks(lo: number, hi: number, target: number): { ticks: number[]; decimals: number } {
   if (!(hi > lo) || target < 1) return { ticks: [lo], decimals: 2 };
