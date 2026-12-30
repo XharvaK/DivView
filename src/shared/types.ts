@@ -7,6 +7,7 @@ export const ANCHOR_IDS = {
 export const PAIR_DIV_CHAOS_ID = "Pair/DivineInChaos";
 
 export type AnchorId = (typeof ANCHOR_IDS)[keyof typeof ANCHOR_IDS];
+export type MarketKey = "d" | "c" | "e";
 
 export const ANCHOR_LIST: readonly AnchorId[] = [
   ANCHOR_IDS.DIVINE,
@@ -110,6 +111,36 @@ export interface ItemHourPrice {
   isUnusual: boolean;
 }
 
+export interface PerMarketHour {
+  anchorId: AnchorId;
+  price: number;
+  min: number | null;
+  max: number | null;
+  itemVolume: number;
+  anchorVolume: number;
+  volumeInExalted: number | null;
+  volumeInDivine: number | null;
+  trust: TrustLevel;
+  isUnusual: boolean;
+}
+
+export interface LastSaleRecord {
+  hourId: number;
+  price: number;
+}
+
+export interface LastKnownMarket {
+  hourId: number;
+  ageHours: number;
+  price: number;
+}
+
+export interface SeriesSeed {
+  firstSeen: Record<string, number>;
+  prevMain: Record<string, AnchorId>;
+  lastSale: Record<string, Partial<Record<MarketKey, LastSaleRecord>>>;
+}
+
 export interface HourLeagueSnapshot {
   hourId: number;
   league: string;
@@ -117,4 +148,7 @@ export interface HourLeagueSnapshot {
   items: Record<string, ItemHourPrice>;
   gaps: Record<string, ItemHourGap>;
   unpricedItems: string[];
+  marketsByItem?: Record<string, Partial<Record<MarketKey, PerMarketHour>>>;
+  directMaskByItem?: Record<string, number>;
+  lastKnownByItemMarket?: Record<string, Partial<Record<MarketKey, LastKnownMarket>>>;
 }
