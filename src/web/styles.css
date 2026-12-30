@@ -336,6 +336,16 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .stat-vol img { width: 1.2rem; height: 1.2rem; }
 .aside { grid-column: 1 / -1; text-align: center; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
 .aside:empty { display: none; }
+#gap-line:empty { display: none; }
+.gap-line { position: relative; width: var(--w); height: 6.1rem; margin: 1.5rem auto 0; }
+.gap-line::before { content: ""; position: absolute; left: 0; right: 0; top: 1.35rem; height: 2px; background: var(--line2); }
+.gap-line button { position: absolute; top: 0; left: var(--x); transform: translateX(-50%); display: grid; justify-items: center; gap: 0.15rem; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
+.gap-line button > img { width: 2.7rem; height: 2.7rem; object-fit: contain; filter: var(--drop); }
+.gap-line b { display: flex; align-items: center; gap: 0.3rem; font: 400 1.35rem/1.2 var(--font-display); font-variant-numeric: lining-nums; font-feature-settings: "lnum" 1; }
+.gap-line b img { width: 1.25rem; height: 1.25rem; object-fit: contain; }
+.gap-line small { color: var(--soft); font-size: 0.95rem; line-height: 1.2; }
+.gap-line .on b { color: var(--gold); }
+.gap-line .top small { color: var(--up); }
 .chart-note { margin-top: 0.5rem; text-align: center; color: var(--soft); font-size: 0.9rem; }
 .chart-note:empty { display: none; }
 .best-time { margin-top: 0.8rem; text-align: center; color: var(--soft); font-size: 0.96rem; }
@@ -512,6 +522,8 @@ footer a { color: var(--gold); }
   .stat { padding: 0.05rem 0.95rem; }
   .stat-label { font-size: 0.88rem; }
   .stat-val { font-size: 1rem; }
+  .gap-line { width: var(--w-sm); margin-top: 1.1rem; }
+  .gap-line button { left: var(--x-sm); }
   .tools { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 0.2rem 0.4rem; margin-top: 0.6rem; }
   .tools .tabs { gap: 0.45rem; }
   .tools .swap { padding: 0.45rem 0.35rem; }

@@ -1,6 +1,7 @@
 import "./styles.css";
 import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/best-time.ts";
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
+import { buildGapLine, gapOrbLabel } from "../shared/gap-line.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { SITE_URL, canonicalPath, homePath, pageTitle, pairPath, parseItemRoute } from "../shared/routes.ts";
 import { invertChange, marketView } from "../shared/units.ts";
@@ -235,6 +236,33 @@ function writeResult(): void {
   aside.textContent = view.trust === "t" ? "Few trades last hour" : "";
 }
 
+function fmtRem(n: number): string {
+  return `${Number(n.toFixed(4))}rem`;
+}
+
+function renderGapLine(): void {
+  const box = document.getElementById("gap-line");
+  if (!box) return;
+  const line = item && latest ? buildGapLine(item, latest.anchors) : null;
+  if (!line || !item) {
+    if (box.innerHTML !== "") box.innerHTML = "";
+    return;
+  }
+  const selected = activeUnit(item);
+  const buttons = line.orbs
+    .map((o) => {
+      const on = o.unit === selected;
+      const cls = [on ? "on" : "", o.isHighest ? "top" : ""].filter(Boolean).join(" ");
+      const formatted = fmtNum(o.shownPrice);
+      const label = esc(gapOrbLabel(o, item!.n, ORB_FULL_NAMES[o.unit], formatted));
+      const smallIcon = iconHtml(o.inverted ? item!.id : ORB_IDS[o.unit]);
+      return `<button type="button" data-gap-unit="${o.unit}"${cls ? ` class="${cls}"` : ""} style="--x:${fmtRem(o.xRem)};--x-sm:${fmtRem(o.xNarrowRem)}" aria-pressed="${on}" aria-label="${label}" title="${label}">${iconHtml(ORB_IDS[o.unit])}<b>${formatted}${smallIcon}</b><small>${o.caption}</small></button>`;
+    })
+    .join("");
+  const html = `<div class="gap-line" style="--w:${fmtRem(line.widthRem)};--w-sm:${fmtRem(line.widthNarrowRem)}">${buttons}</div>`;
+  if (box.innerHTML !== html) box.innerHTML = html;
+}
+
 // ------------------------------------------------------------------ controls
 
 function renderTools(): void {
@@ -398,6 +426,7 @@ function showState(html: string): void {
 function renderAll(): void {
   $("stage").classList.remove("is-state");
   renderPair();
+  renderGapLine();
   renderTools();
   void drawChart();
 }
@@ -427,6 +456,7 @@ function renewLatest(data: LatestDocPayload): void {
   syncUrl();
   markTrust();
   writeResult();
+  renderGapLine();
   void drawChart();
 }
 
@@ -538,6 +568,11 @@ addEventListener("popstate", () => {
 
 document.addEventListener("click", (e) => {
   const el = e.target as HTMLElement;
+  const gapUnit = el.closest<HTMLElement>("[data-gap-unit]")?.dataset["gapUnit"] as UnitKey | undefined;
+  if (gapUnit) {
+    if (item && gapUnit !== activeUnit(item)) go(item.s, { unit: gapUnit, flip });
+    return;
+  }
   const tool = el.closest<HTMLElement>("[data-tool]")?.dataset["tool"];
   if (tool) return onTool(tool);
   const side = el.closest<HTMLElement>("[data-side]")?.dataset["side"];
