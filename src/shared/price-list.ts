@@ -1,4 +1,4 @@
-import { changeIn, priceIn, type AnchorQuotes, type PricedItem } from "./units.ts";
+import { changeIn, priceIn, sortPriceInEx, type AnchorQuotes, type PricedItem } from "./units.ts";
 
 /**
  * All prices of one league as plain text, for AI assistants and scripts. They get it with one request
@@ -69,13 +69,14 @@ export function priceListText(d: ListedPrices): string {
     `Hour: ${hourText(d.hourId)}. Usually renewed 10 to 35 minutes after every full hour.`,
     `Main rates: 1 Divine Orb = ${plainPrice(divEx.p)} Exalted Orb. 1 Divine Orb = ${plainPrice(divC.p)} Chaos Orb. 1 Chaos Orb = ${plainPrice(chaosEx.p)} Exalted Orb.`,
     "Prices are for 1 item: the average of all trades completed in that hour, buying and selling together. They are not live offers.",
+    "The Exalted, Divine and Chaos prices can come from different markets, so they do not have to match each other at the main rates.",
     'Trust: "ok" = traded a lot. "few" = few trades, worth less than 25 Divine in the hour, the price can jump. "none 5h" = no trades, the last known price is 5 hours old. "unusual" = more than 5 times away from its own 24 h median, do not rely on it.',
     "Each category is sorted from the highest price to the lowest.",
   ];
   CATEGORY_TITLES.forEach((title, cat) => {
     const items = d.items
       .filter((it) => (cat === 6 ? it.cat >= 6 || it.cat < 0 : it.cat === cat))
-      .sort((a, b) => (b.pEx ?? 0) - (a.pEx ?? 0) || a.n.localeCompare(b.n));
+      .sort((a, b) => (sortPriceInEx(b, d.anchors) ?? 0) - (sortPriceInEx(a, d.anchors) ?? 0) || a.n.localeCompare(b.n));
     if (items.length === 0) return;
     lines.push("", `## ${title}`, "Item|Exalted|Divine|Chaos|24 h change in Exalted|Trust");
     for (const it of items) {

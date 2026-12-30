@@ -1,7 +1,7 @@
 import "./styles.css";
 import { homePath, pairPath } from "../shared/routes.ts";
 import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
-import { marketView, priceIn } from "../shared/units.ts";
+import { marketView, priceIn, sortPriceInEx } from "../shared/units.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
 import { fetchHistoryMonth, fetchLatest } from "./firestore-client.ts";
@@ -298,7 +298,7 @@ function compare(a: CompactItemLatest, b: CompactItemLatest): number {
   const va = marketView(a, unitOfItem(a), data!.anchors);
   const vb = marketView(b, unitOfItem(b), data!.anchors);
   const value = (it: CompactItemLatest, v: typeof va): number | null =>
-    sort.key === "price" ? it.pEx : sort.key === "change" ? (v.trust === "g" ? null : v.c24) : v.volDiv;
+    sort.key === "price" ? sortPriceInEx(it, data!.anchors) : sort.key === "change" ? (v.trust === "g" ? null : v.c24) : v.volDiv;
   const x = value(a, va);
   const y = value(b, vb);
   // Items without a value go last, whichever way the column is sorted.

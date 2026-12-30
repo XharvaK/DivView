@@ -80,3 +80,36 @@ test("700 items stay below the length at which many assistants stop reading", ()
   );
   assert.ok(JSON.stringify(priceListText(data(items))).length < 39_000);
 });
+
+test("price list explains separate markets and sorts Divine rows by shown Divine price", () => {
+  const text = priceListText(
+    data([
+      item("Arbiter Key", {
+        cat: 4,
+        pEx: 6887,
+        pDiv: 19.2,
+        pC: 390,
+        anc: "d",
+        dm: 7,
+        m: [[19.2, 0, 100, 2], [390, 0, 50, 2], [6887, 0, 10, 1]],
+      }),
+      item("Omen of Light", {
+        cat: 4,
+        pEx: 6000,
+        pDiv: 22.6,
+        pC: 450,
+        anc: "d",
+        dm: 7,
+        m: [[22.6, 0, 100, 2], [450, 0, 50, 2], [6000, 0, 10, 1]],
+      }),
+    ]),
+  );
+  assert.ok(
+    text.includes(
+      "The Exalted, Divine and Chaos prices can come from different markets, so they do not have to match each other at the main rates.",
+    ),
+  );
+  const frags = rows(text.slice(text.indexOf("## Fragments")));
+  assert.equal(frags[0]?.startsWith("Omen of Light|"), true);
+  assert.equal(frags[1]?.startsWith("Arbiter Key|"), true);
+});

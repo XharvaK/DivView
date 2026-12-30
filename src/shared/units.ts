@@ -330,6 +330,20 @@ export function changeIn(item: PricedItem, unit: Unit, anchors: AnchorQuotes): n
   return marketView(item, unit, anchors).c24;
 }
 
+/**
+ * Brings the price actually shown on the list (Divine when worth >= 1 Divine, Exalted otherwise)
+ * back into Exalted using the current Divine rate, so sorting matches the visible column order.
+ */
+export function sortPriceInEx(item: PricedItem, anchors: AnchorQuotes): number | null {
+  const u: Unit = item.id === ANCHOR_IDS.DIVINE ? "ex" : (item.pDiv ?? 0) >= 1 ? "div" : "ex";
+  const p = marketView(item, u, anchors).price;
+  if (p === null || !Number.isFinite(p)) return null;
+  if (u === "div") {
+    return anchors.divEx.p !== null && anchors.divEx.p > 0 ? p * anchors.divEx.p : item.pEx;
+  }
+  return p;
+}
+
 /** Which single market a non-orb item's chart should draw for `unit`. */
 export function resolveChartMarket(
   item: Pick<PricedItem, "id" | "anc" | "dm">,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isLate, latestValidUntilSec, nextDueSec } from "./freshness.ts";
 import { ANCHOR_IDS } from "./types.ts";
-import { betterRoute, changeIn, invertChange, fromExalted, priceIn, type AnchorQuotes } from "./units.ts";
+import { betterRoute, changeIn, invertChange, fromExalted, priceIn, sortPriceInEx, type AnchorQuotes } from "./units.ts";
 
 // Real softcore values from 2026-12-28 17:00 UTC.
 const anchors: AnchorQuotes = {
@@ -72,4 +72,32 @@ test("latest prices are reused only until newer ones can exist", () => {
   assert.equal(latestValidUntilSec(h, nextDueSec(h) + 4 * 3600), nextDueSec(h) + 4 * 3600 + 600);
   assert.equal(isLate(h, h + 3600 + 2 * 3600), false);
   assert.equal(isLate(h, h + 3600 + 4 * 3600), true);
+});
+
+test("sortPriceInEx sorts Divine-denominated rows by their shown Divine price", () => {
+  const omenOfLight = {
+    id: "Metadata/Items/Currency/OmenLight",
+    pEx: 6000, // lower Exalted-market pEx
+    pDiv: 22.6,
+    pC: 450,
+    c24: 0,
+    anc: "d" as const,
+    dm: 7,
+    m: [[22.6, 0, 100, 2], [450, 0, 50, 2], [6000, 0, 10, 1]] as [number, number, number, 2 | 1][],
+  };
+  const arbiterKey = {
+    id: "Metadata/Items/Currency/ArbiterKey",
+    pEx: 6887, // higher Exalted-market pEx, but shown as 19.2 Div!
+    pDiv: 19.2,
+    pC: 390,
+    c24: 0,
+    anc: "d" as const,
+    dm: 7,
+    m: [[19.2, 0, 100, 2], [390, 0, 50, 2], [6887, 0, 10, 1]] as [number, number, number, 2 | 1][],
+  };
+  const sOmen = sortPriceInEx(omenOfLight, anchors)!;
+  const sKey = sortPriceInEx(arbiterKey, anchors)!;
+  assert.ok(sOmen > sKey, `Expected Omen (${sOmen}) > Key (${sKey})`);
+  near(sOmen, 22.6 * anchors.divEx.p!, 0.1);
+  near(sKey, 19.2 * anchors.divEx.p!, 0.1);
 });
