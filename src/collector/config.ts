@@ -5,7 +5,8 @@ export const LEAGUES = [
   "HC Conquerors of Wraeclast",
 ] as const;
 
-export const MAX_CONCURRENCY = 2;
+export const MAX_CONCURRENCY = 1;
+export const MIN_GGG_GAP_MS = 1000;
 
 export const GGG_BASE_URL = "https://web.poecdn.com/api/currency-exchange/poe2";
 export const REPOE_BASE_ITEMS_URL = "https://repoe-fork.github.io/poe2/base_items.min.json";

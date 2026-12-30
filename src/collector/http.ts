@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { MAX_CONCURRENCY, USER_AGENT } from "./config.ts";
+import { GGG_BASE_URL, MAX_CONCURRENCY, MIN_GGG_GAP_MS, USER_AGENT } from "./config.ts";
 
 export interface SavedHttpMeta {
   url: string;
@@ -51,6 +51,7 @@ class Semaphore {
 }
 
 const semaphore = new Semaphore(MAX_CONCURRENCY);
+let lastGggRequestMs = 0;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -78,7 +79,13 @@ export async function fetchWithRetry(
   const maxRetries = opts.maxRetries ?? 5;
 
   return semaphore.run(async () => {
+    const isGgg = url.startsWith(GGG_BASE_URL);
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (isGgg) {
+        const wait = lastGggRequestMs + MIN_GGG_GAP_MS - Date.now();
+        if (wait > 0) await sleep(wait);
+        lastGggRequestMs = Date.now();
+      }
       const response = await fetch(url, {
         headers: {
           "User-Agent": USER_AGENT,

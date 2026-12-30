@@ -195,48 +195,45 @@ async function main(): Promise<void> {
   }
 
   if (!skipDownload && toFetch.length > 0) {
-    console.log(`Downloading ${toFetch.length} missing hours (max 2 concurrent, ${cachedCount} already cached)...`);
-    // Process in chunks of 2 so progress logs cleanly and we stop cleanly at trailing 404s.
-    for (let i = 0; i < toFetch.length; i += 2) {
-      const chunk = toFetch.slice(i, i + 2);
-      const results = await Promise.all(
-        chunk.map(async (h) => {
-          const url = `${GGG_BASE_URL}/${h}`;
-          const cachePath = path.join(RAW_GGG_DIR, `${h}.json`);
-          const res = await fetchCachedJson<RawHourResponse>(url, cachePath, { allow404: true });
-          if (res.data === null) {
-            return { h, ok: false as const, reason: "missing_404", bytes: 0 };
-          }
-          const bytes = existsSync(cachePath) ? (await stat(cachePath)).size : 0;
-          if (Number(res.data.next_change_id) === h) {
-            return { h, ok: false as const, reason: "end_of_stream", bytes };
-          }
-          return { h, ok: true as const, bytes };
-        }),
-      );
-
-      for (const r of results) {
-        if (r.ok) {
-          downloadedCount++;
-          downloadedBytes += r.bytes;
-          totalDiskBytes += r.bytes;
-          validHours.push(r.h);
-        } else if (r.h < maxCandidateHour - 3600) {
-          gapNotes.push({
-            hourId: r.h,
-            reason: r.reason,
-            firstSeenUtc: nowIso,
-            lastRetryUtc: nowIso,
-            attempts: 1,
-          });
+    console.log(`Downloading ${toFetch.length} missing hours (sequential, >=1s apart, ${cachedCount} already cached)...`);
+    let fetchedIdx = 0;
+    for (const h of toFetch) {
+      fetchedIdx++;
+      const url = `${GGG_BASE_URL}/${h}`;
+      const cachePath = path.join(RAW_GGG_DIR, `${h}.json`);
+      const res = await fetchCachedJson<RawHourResponse>(url, cachePath, { allow404: true });
+      let r: { h: number; ok: true; bytes: number } | { h: number; ok: false; reason: string; bytes: number };
+      if (res.data === null) {
+        r = { h, ok: false, reason: "missing_404", bytes: 0 };
+      } else {
+        const bytes = existsSync(cachePath) ? (await stat(cachePath)).size : 0;
+        if (Number(res.data.next_change_id) === h) {
+          r = { h, ok: false, reason: "end_of_stream", bytes };
         } else {
-          console.log(`Trailing hour ${r.h} (${new Date(r.h * 1000).toISOString()}) returned ${r.reason}; skipping.`);
+          r = { h, ok: true, bytes };
         }
       }
 
-      if ((i + 2) % 40 === 0 || i + 2 >= toFetch.length) {
+      if (r.ok) {
+        downloadedCount++;
+        downloadedBytes += r.bytes;
+        totalDiskBytes += r.bytes;
+        validHours.push(r.h);
+      } else if (r.h < maxCandidateHour - 3600) {
+        gapNotes.push({
+          hourId: r.h,
+          reason: r.reason,
+          firstSeenUtc: nowIso,
+          lastRetryUtc: nowIso,
+          attempts: 1,
+        });
+      } else {
+        console.log(`Trailing hour ${r.h} (${new Date(r.h * 1000).toISOString()}) returned ${r.reason}; skipping.`);
+      }
+
+      if (fetchedIdx % 20 === 0 || fetchedIdx === toFetch.length) {
         console.log(
-          `  progress: ${Math.min(i + 2, toFetch.length)}/${toFetch.length} fetched (${downloadedCount} new, ${(downloadedBytes / 1_048_576).toFixed(1)} MB)`,
+          `  progress: ${fetchedIdx}/${toFetch.length} fetched (${downloadedCount} new, ${(downloadedBytes / 1_048_576).toFixed(1)} MB)`,
         );
       }
     }
