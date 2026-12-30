@@ -327,6 +327,38 @@ test("missing trade in 24h anchor creates a gap with lastKnown age instead of ju
   assert.equal(gap2.lastKnown?.ageHours, 2);
 });
 
+test("an old price keeps the orb it sold for and follows today's rates in the others", () => {
+  const base = 1798400000;
+  const [byChaos, byExalted, byDivine] = ["Chaos", "Exalted", "Divine"].map((n) => `${TEST_ITEM}${n}`) as [string, string, string];
+  const hours = [
+    {
+      hourId: base,
+      markets: [
+        ...makeAnchors(300, 15, 20),
+        makePair(byChaos, ANCHOR_IDS.CHAOS, 10, 10),
+        makePair(byExalted, ANCHOR_IDS.EXALTED, 10, 60),
+        makePair(byDivine, ANCHOR_IDS.DIVINE, 10, 20),
+      ],
+    },
+    // Chaos doubles against Exalted while none of the items trade.
+    { hourId: base + 3600, markets: makeAnchors(330, 30, 11) },
+    // Not even the orbs trade: their newest known rates still count.
+    { hourId: base + 7200, markets: [] },
+  ];
+
+  const snaps = computeLeagueSeries(hours, LEAGUE);
+  for (const [i, age] of [[1, 1], [2, 2]] as const) {
+    const prices = (id: string): Array<number | null | undefined> => {
+      const last = snaps[i]!.gaps[id]!.lastKnown!;
+      assert.equal(last.ageHours, age);
+      return [last.priceInExalted, last.priceInDivine, last.priceInChaos];
+    };
+    assert.deepEqual(prices(byChaos), [30, 1 / 11, 1]);
+    assert.deepEqual(prices(byExalted), [6, 6 / 330, 6 / 30]);
+    assert.deepEqual(prices(byDivine), [660, 2, 22]);
+  }
+});
+
 test("24h anchor expires volumes older than 24 hours", () => {
   const base = 1798400000;
   const hours = [];

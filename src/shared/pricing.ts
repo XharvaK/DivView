@@ -639,7 +639,8 @@ function computeMedian(values: readonly number[]): number | null {
  * Computes hourly snapshots using a trailing 24h anchor ([h - 23h, h], never future hours):
  * picks the market with trades in the most distinct hours, breaking ties by Divine volume.
  * If an item's 24h anchor did not trade in hour h, records a gap with last known price and age
- * instead of jumping to another market. Flags prices >5x away from trailing 24h median as unusual.
+ * instead of jumping to another market. That price stays what it was in the orb the item last sold
+ * for, and follows the rates of hour h in the other two, so that the three never contradict each other. Flags prices >5x away from trailing 24h median as unusual.
  */
 export function computeLeagueSeries(
   hours: ReadonlyArray<{ hourId: number; markets: readonly RawMarketRecord[] }>,
@@ -649,7 +650,11 @@ export function computeLeagueSeries(
   const sorted = [...hours].sort((a, b) => a.hourId - b.hourId);
   const windowEntries: Array<{ hourId: number; directQuotesByItem: Map<string, MarketQuote[]> }> = [];
   const previousAnchorByItem = new Map<string, AnchorId>();
-  const lastKnownByItem = new Map<string, Omit<LastKnownPrice, "ageHours">>();
+  const lastSaleByItem = new Map<string, { hourId: number; priceInAnchor: number; anchorId: AnchorId }>();
+  // Newest known orb rates. In a quiet league an orb pair can go an hour without a trade.
+  let knownDivInEx: number | null = null;
+  let knownChaosInEx: number | null = null;
+  let knownDivInChaos: number | null = null;
   const priceHistoryByItem = new Map<string, Array<{ hourId: number; priceEx: number }>>();
   const snapshots: HourLeagueSnapshot[] = [];
 
@@ -706,6 +711,10 @@ export function computeLeagueSeries(
     const divInEx = core.rawDivEx?.price ?? null;
     const chaosInEx = core.rawChaosEx?.price ?? null;
     const divInChaos = core.rawDivChaos?.price ?? null;
+
+    knownDivInEx = divInEx ?? knownDivInEx;
+    knownChaosInEx = chaosInEx ?? knownChaosInEx;
+    knownDivInChaos = divInChaos ?? knownDivInChaos;
 
     for (const [itemId, totals] of totalsByItem) {
       const { anchorId: selectedAnchor, hours24h, volume24hDiv } = pick24hAnchor(totals);
@@ -770,19 +779,25 @@ export function computeLeagueSeries(
           median24hEx,
           isUnusual,
         };
-        lastKnownByItem.set(itemId, {
+        lastSaleByItem.set(itemId, {
           hourId,
-          priceInExalted: converted.priceInExalted,
-          priceInDivine: converted.priceInDivine,
-          priceInChaos: converted.priceInChaos,
-          sourceAnchor: selectedAnchor,
+          priceInAnchor: selectedQuote.priceInAnchor,
+          anchorId: selectedAnchor,
         });
       } else {
-        const prev = lastKnownByItem.get(itemId);
-        const lastKnown: LastKnownPrice | null = prev
+        const sale = lastSaleByItem.get(itemId);
+        const lastKnown: LastKnownPrice | null = sale
           ? {
-              ...prev,
-              ageHours: (hourId - prev.hourId) / 3600,
+              hourId: sale.hourId,
+              ageHours: (hourId - sale.hourId) / 3600,
+              ...convertAnchorPrice(
+                sale.priceInAnchor,
+                sale.anchorId,
+                knownDivInEx,
+                knownChaosInEx,
+                knownDivInChaos,
+              ),
+              sourceAnchor: sale.anchorId,
             }
           : null;
         gaps[itemId] = {
