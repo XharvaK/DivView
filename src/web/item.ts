@@ -50,6 +50,7 @@ let invalidPath = false;
 let amount: number | null = null;
 
 let latest: LatestDocPayload | null = null;
+let failed = false;
 let store: SeriesStore | null = null;
 let item: CompactItemLatest | null = null;
 let extraMonths = 0;
@@ -154,24 +155,29 @@ function renderStats(extra: { vol?: string; d7?: string } = {}): void {
     .join("");
 }
 
+/** Greys the price out when it comes from few or no trades. */
+function markTrust(): void {
+  const box = document.querySelector("#pair .rate-now");
+  box?.classList.toggle("is-none", item!.t === "g");
+  box?.classList.toggle("is-few", item!.t === "t");
+}
+
 /** One is the natural amount everywhere, including swapped pairs. */
 function renderPair(): void {
   const it = item!;
   const u = activeUnit(it);
-  const rate = currentRate(it, u);
   if (amount === null) amount = 1;
-  const gap = it.t === "g";
   const leftName = flip ? ORB_NAMES[u] : UNITS.map((k) => (ORB_IDS[k] === it.id ? ORB_NAMES[k] : "")).join("");
-  const cls = gap ? "is-none" : it.t === "t" ? "is-few" : "";
 
   $("pair").innerHTML = `${sideHtml("left")}
-    <div class="rate-now ${cls}">
+    <div class="rate-now">
       <label class="ask"><input id="amount" type="text" inputmode="decimal" autocomplete="off" aria-label="Amount" value="${plainNumber(amount)}"><span>${leftName ? `${leftName} ` : ""}${leftName ? "buys" : "is worth"}</span></label>
       <output class="num" id="result" for="amount"></output>
     </div>
     ${sideHtml("right")}
     <div class="stats" id="stats"></div>
     <p class="aside" id="aside"></p>`;
+  markTrust();
   renderStats();
   writeResult();
   renderBestTime();
@@ -386,13 +392,32 @@ function renderAll(): void {
   void drawChart();
 }
 
-function useLatest(data: LatestDocPayload): void {
+function takeLatest(data: LatestDocPayload): void {
   document.getElementById("page-text")?.remove();
   latest = data;
   store = new SeriesStore(league, data.hourId);
   header();
   search.refresh();
+}
+
+function useLatest(data: LatestDocPayload): void {
+  takeLatest(data);
   showItem();
+}
+
+/** Newer prices for the item on screen. What is being typed, focused, measured or looked at stays. */
+function renewLatest(data: LatestDocPayload): void {
+  const shown = invalidPath ? null : item;
+  // An item that gets worth more than one Divine would turn to Divine by itself.
+  if (shown) unit = activeUnit(shown);
+  takeLatest(data);
+  const next = shown ? findItem(shown.id) : undefined;
+  if (!next) return showItem();
+  item = next;
+  syncUrl();
+  markTrust();
+  writeResult();
+  void drawChart();
 }
 
 /** Tells search engines which address counts, or that there is nothing to list here. */
@@ -450,11 +475,13 @@ function go(slug: string, next: Omit<Pair, "item"> = { unit: null, flip: false }
 }
 
 async function init(): Promise<void> {
+  failed = false;
   header();
   if (!item) showState("<p>Loading prices…</p>");
   try {
     useLatest(await fetchLatest(league));
   } catch {
+    failed = true;
     showState(`<h1>No connection to the prices</h1><p>They could not be loaded just now. <button type="button" id="retry">Try again</button></p>`);
   }
 }
@@ -514,12 +541,11 @@ keepFresh({
   onTick: () => {
     header();
     renderBestTime();
+    if (latest && item && !$("chart-error").hidden) void drawChart();
   },
-  onNew: (data) => {
-    const typing = document.activeElement?.id === "amount";
-    if (typing) return;
-    useLatest(data);
-  },
+  onNew: renewLatest,
+  failed: () => failed,
+  retry: () => void init(),
 });
 
 void init();

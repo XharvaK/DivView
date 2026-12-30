@@ -82,8 +82,13 @@ function writeCache<T>(docPath: string, tag: string, data: T): void {
   }
 }
 
+/** A request the computer slept through may never be answered. Give up, so that the next one can start. */
+const TIMEOUT_MS = 30_000;
+
 async function fetchPayload<T>(docPath: string): Promise<T | null> {
-  const res = await fetch(docUrl(docPath));
+  // Without "no-store", a tab that the browser brings back after a restart gets the answer from the
+  // browser's own cache, however old it is. The copies in localStorage know how long they are valid.
+  const res = await fetch(docUrl(docPath), { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (res.status === 404) return null;
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} loading ${docPath}`);

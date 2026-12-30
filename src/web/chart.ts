@@ -132,12 +132,16 @@ export class CandleChart {
 
   update(data: ChartData): void {
     const same = this.data?.key === data.key;
+    const newestSec = this.data?.candles.at(-1)?.tsSec;
+    const newestAt = data.candles.findLastIndex((c) => c.tsSec === newestSec);
+    const added = newestAt < 0 ? 0 : data.candles.length - 1 - newestAt;
     this.data = data;
     this.lastPriced = data.candles.findLastIndex((c) => c.close !== null || c.unusual !== null);
     const prices = data.candles.flatMap((c) => (c.close === null ? [] : [c.high!, c.low!, c.close]));
     this.labelChars = prices.reduce((max, v) => Math.max(max, fmtNum(v).length), 0);
     if (same) {
-      this.setView(this.offset, this.count);
+      // New candles move the chart along at its newest end. Whoever looks at the past keeps their place.
+      this.setView(this.offset > 0 ? this.offset + added : this.offset, this.count);
     } else {
       this.hover = null;
       this.measure = null;

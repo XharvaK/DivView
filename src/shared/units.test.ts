@@ -65,8 +65,8 @@ test("route hint only when the detour is clearly better and liquid", () => {
 });
 
 test("latest prices are reused only until newer ones can exist", () => {
-  const h = 1798477200; // covers 17:00-18:00 UTC, replaced from 19:12
-  assert.equal(nextDueSec(h), h + 7200 + 720);
+  const h = 1798477200; // covers 17:00-18:00 UTC, replaced from 19:01
+  assert.equal(nextDueSec(h), h + 7200 + 60);
   assert.equal(latestValidUntilSec(h, h + 3600 + 900), nextDueSec(h));
   assert.equal(latestValidUntilSec(h, nextDueSec(h) + 60), nextDueSec(h) + 180);
   assert.equal(latestValidUntilSec(h, nextDueSec(h) + 4 * 3600), nextDueSec(h) + 4 * 3600 + 600);

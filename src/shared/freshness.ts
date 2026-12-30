@@ -1,5 +1,8 @@
-/** The collector's first run after an hour closes is at :12, so nothing newer can exist before then. */
-export const PUBLISH_DELAY_SEC = 12 * 60;
+/**
+ * The collector runs about every 20 minutes at no fixed minute, so new prices can be out one minute
+ * after an hour closes. Nothing newer can exist before then.
+ */
+export const PUBLISH_DELAY_SEC = 60;
 
 /** Unix seconds when prices newer than `hourId` can first appear. */
 export function nextDueSec(hourId: number): number {

@@ -60,6 +60,7 @@ let activeCat: FilterCat = VISIBLE_CATEGORIES.find((c) => c === params.get("cat"
 let sort: { key: SortKey; dir: 1 | -1 } = parseSort(params.get("sort"));
 let showAll = false;
 let data: LatestDocPayload | null = null;
+let failed = false;
 let rateSwapTimer: number | null = null;
 
 function stopRateSwap(): void {
@@ -366,6 +367,7 @@ function showMessage(html: string): void {
 }
 
 async function load(bypassCache = false): Promise<void> {
+  failed = false;
   header();
   showMessage("<p>Loading prices…</p>");
   const asked = league;
@@ -374,6 +376,7 @@ async function load(bypassCache = false): Promise<void> {
     if (asked === league) showData(d);
   } catch {
     if (asked === league) {
+      failed = true;
       showMessage(`<p>The prices could not be loaded just now. <button type="button" id="retry">Try again</button></p>`);
     }
   }
@@ -417,6 +420,8 @@ keepFresh({
   current: () => (data ? { league, data } : null),
   onTick: header,
   onNew: showData,
+  failed: () => failed,
+  retry: () => void load(true),
 });
 
 void load();
