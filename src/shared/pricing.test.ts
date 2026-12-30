@@ -252,7 +252,7 @@ test("traded item without a direct anchor market is recorded in unpricedItems", 
   assert.deepEqual(snapshot.unpricedItems, [nonAnchorA, nonAnchorB]);
 });
 
-test("24h anchor uses trailing window only and never looks at future hours", () => {
+test("main market uses trailing 168h window with hysteresis and never looks at future hours", () => {
   const base = 1798400000;
   const hours = [
     // Hour 0: Chaos has 5 Div worth of trades (100 C = 5 Div at 20 C/Div).
@@ -260,18 +260,14 @@ test("24h anchor uses trailing window only and never looks at future hours", () 
       hourId: base,
       markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 100, 100)],
     },
-    // Hour 1: 1-Div bulk trade appears, but Chaos still dominates 24h (5 Div vs 1 Div).
+    // Hours 1..18: Divine trades every hour (18h total vs Chaos 1h -> crosses +17h lead at Hour 17!).
+    ...Array.from({ length: 18 }, (_, i) => ({
+      hourId: base + (i + 1) * 3600,
+      markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 1, 1)],
+    })),
+    // Hour 19: huge Divine volume in the future relative to earlier hours.
     {
-      hourId: base + 3600,
-      markets: [
-        ...makeAnchors(),
-        makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 100, 100),
-        makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 1, 1),
-      ],
-    },
-    // Hour 2: huge Divine volume in the future relative to Hours 0 and 1.
-    {
-      hourId: base + 7200,
+      hourId: base + 19 * 3600,
       markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.DIVINE, 50, 50)],
     },
   ];
@@ -280,15 +276,14 @@ test("24h anchor uses trailing window only and never looks at future hours", () 
   assert.equal(snaps[0]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
   assert.equal(snaps[0]?.items[TEST_ITEM]?.anchorChanged, false);
 
-  // Hour 1 stays on Chaos (10 Div vs 1 Div) despite future Hour 2 having 50 Div on Divine.
-  assert.equal(snaps[1]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
-  assert.equal(snaps[1]?.items[TEST_ITEM]?.priceInExalted, 15);
-  assert.equal(snaps[1]?.items[TEST_ITEM]?.anchorChanged, false);
+  // Hour 17: Divine has 17h vs Chaos 1h (+16h lead < +17h margin) -> stays on Chaos (gap).
+  assert.equal(snaps[17]?.items[TEST_ITEM], undefined);
+  assert.equal(snaps[17]?.gaps[TEST_ITEM]?.selectedAnchor, ANCHOR_IDS.CHAOS);
 
-  // Hour 2 flips to Divine (51 Div vs 10 Div) and records anchorChanged.
-  assert.equal(snaps[2]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.DIVINE);
-  assert.equal(snaps[2]?.items[TEST_ITEM]?.anchorChanged, true);
-  assert.equal(snaps[2]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.CHAOS);
+  // Hour 18: Divine reaches 18h vs Chaos 1h (+17h lead) -> switches to Divine!
+  assert.equal(snaps[18]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.DIVINE);
+  assert.equal(snaps[18]?.items[TEST_ITEM]?.anchorChanged, true);
+  assert.equal(snaps[18]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.CHAOS);
 });
 
 test("missing trade in 24h anchor creates a gap with lastKnown age instead of jumping markets", () => {
@@ -359,14 +354,12 @@ test("an old price keeps the orb it sold for and follows today's rates in the ot
   }
 });
 
-test("24h anchor expires volumes older than 24 hours", () => {
+test("main market window expires trades older than 168 hours", () => {
   const base = 1798400000;
   const hours = [];
-  // Hour 0: 1h on Exalted (100 Div). Hours 1..2: 2h on Chaos (1 Div each).
-  // Wait — under most-distinct-hours, Chaos already has 2 hours by Hour 2!
-  // So give Exalted 3 distinct hours (0,1,2) and Chaos 3 distinct hours (3,4,5) with higher volume on Chaos after Hour 0 expires.
-  // Actually cleaner: Exalted trades at Hours 0,1 (2 hours, 10 Div each), Chaos trades at Hours 1,2 (2 hours, 1 Div each) -> tie broken by Div (Exalted wins).
-  // At Hour 24, Hour 0 falls out of [1, 24]: Exalted has 1 hour, Chaos has 2 hours -> Chaos wins!
+  // Hours 0..1: Exalted trades 2h (10 Div each). Hours 1..2: Chaos trades 2h (1 Div each).
+  // After Hour 168, Hour 0 falls out -> Exalted has 1h, Chaos has 2h, wait: at Hour 168 Chaos still needs +17h or 0 on Exalted!
+  // So give Exalted 1h at Hour 0, Chaos 1h at Hour 1 -> at Hour 168 Exalted has 0h, Chaos takes over cleanly!
   hours.push({
     hourId: base,
     markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 3000)],
@@ -375,30 +368,26 @@ test("24h anchor expires volumes older than 24 hours", () => {
     hourId: base + 3600,
     markets: [
       ...makeAnchors(),
-      makePair(TEST_ITEM, ANCHOR_IDS.EXALTED, 1000, 3000),
       makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20),
     ],
   });
-  for (let i = 2; i <= 23; i++) {
-    hours.push({
-      hourId: base + i * 3600,
-      markets: [...makeAnchors()],
-    });
+  for (let i = 2; i <= 167; i++) {
+    hours.push({ hourId: base + i * 3600, markets: [...makeAnchors()] });
   }
   hours.push({
-    hourId: base + 24 * 3600,
+    hourId: base + 168 * 3600,
     markets: [...makeAnchors(), makePair(TEST_ITEM, ANCHOR_IDS.CHAOS, 20, 20)],
   });
 
   const snaps = computeLeagueSeries(hours, LEAGUE);
-  // Hour 23 includes [0..23]: Exalted 2h (20 Div) vs Chaos 1h (1 Div) -> Exalted wins, no trade => gap.
-  assert.equal(snaps[23]?.items[TEST_ITEM], undefined);
-  assert.equal(snaps[23]?.gaps[TEST_ITEM]?.selectedAnchor, ANCHOR_IDS.EXALTED);
-  // Hour 24 covers [1..24]: Hour 0 dropped out, Chaos 2h vs Exalted 1h -> Chaos wins and switches!
-  assert.equal(snaps[24]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
-  assert.equal(snaps[24]?.items[TEST_ITEM]?.anchorChanged, true);
-  assert.equal(snaps[24]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.EXALTED);
-  assert.equal(snaps[24]?.items[TEST_ITEM]?.anchorHours24h, 2);
+  // Hour 167 covers [0..167]: Exalted still has 1h (10 Div) vs Chaos 1h (1 Div) -> Exalted wins, gap.
+  assert.equal(snaps[167]?.items[TEST_ITEM], undefined);
+  assert.equal(snaps[167]?.gaps[TEST_ITEM]?.selectedAnchor, ANCHOR_IDS.EXALTED);
+  // Hour 168 covers [1..168]: Hour 0 dropped out, Exalted has 0h -> Chaos wins and switches!
+  assert.equal(snaps[168]?.items[TEST_ITEM]?.sourceAnchor, ANCHOR_IDS.CHAOS);
+  assert.equal(snaps[168]?.items[TEST_ITEM]?.anchorChanged, true);
+  assert.equal(snaps[168]?.items[TEST_ITEM]?.previousAnchor, ANCHOR_IDS.EXALTED);
+  assert.equal(snaps[168]?.items[TEST_ITEM]?.anchorHours24h, 2);
 });
 
 test("most distinct traded hours beats one absurd high-volume trade (Lesser Essence of Seeking case)", () => {

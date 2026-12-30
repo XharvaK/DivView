@@ -276,6 +276,27 @@ test("processing the same hour twice is strictly idempotent (gzip Bytes payload)
   assert.equal("spk" in (l1?.items[0] ?? {}), false);
 });
 
+test("history tuple preserves all extended market slots for monthly archive export", async () => {
+  const h0 = Date.UTC(2026, 11, 27, 12, 0, 0) / 1000;
+  const raw = makeSyntheticHour(h0, LEAGUES[0], 355);
+  const itemId = "Metadata/Items/Currency/CurrencyFractureRare";
+  raw.markets.push({
+    league: LEAGUES[0],
+    market_id: `${itemId}|${ANCHOR_IDS.CHAOS}`,
+    market_pair: [itemId, ANCHOR_IDS.CHAOS],
+    volume_traded: { [itemId]: 20, [ANCHOR_IDS.CHAOS]: 4000 },
+  });
+  await processValidatedHour(adminDb, h0, raw, { leagues: [LEAGUES[0]], itemsMeta, nowMs: 1000 });
+  await flushCompletedDay(adminDb, "2026-12-27", [LEAGUES[0]], 2000);
+  const histDoc = await adminDb.doc("history/conquerors-of-wraeclast_Metadata_Items_Currency_CurrencyFractureRare_2026-12").get();
+  const decoded = decodeDocPayload<HistoryMonthPayload>(histDoc.data());
+  assert.ok(decoded !== null);
+  const tuple = decoded.hours[String(h0)]!;
+  assert.ok((tuple[5] & 32) !== 0, "Expected FLAG_MULTI_MARKET bit preserved");
+  assert.equal(tuple[6], 4); // Divine direct price = 400/100
+  assert.equal(tuple[8], 200); // Chaos direct price = 4000/20
+});
+
 test("missing hour (404) >6h late with later finished hour records gap and continues", async () => {
   const h0 = Date.UTC(2026, 11, 27, 0, 0, 0) / 1000;
   const h1 = h0 + 3600; // 404 (>6h late)

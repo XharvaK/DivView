@@ -432,7 +432,7 @@ export function extractSeriesPoints(input: SeriesExtractionInput): SeriesExtract
     }
 
     const isMulti = (tuple[5] & FLAG_MULTI_MARKET) !== 0 || tuple.length > 6;
-    if (isMulti) {
+    if (isMulti && item.dm !== undefined) {
       const rawP = (tuple[6 + sourceIdx * 2] as number | null | undefined) ?? null;
       const rawV = (tuple[7 + sourceIdx * 2] as number | null | undefined) ?? 0;
       if (rawP === null || !Number.isFinite(rawP) || rawP <= 0) {
