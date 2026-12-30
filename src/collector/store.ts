@@ -419,23 +419,25 @@ async function loadPriorStateHours(
     ? decodeDocPayload<StateMetaPayload>(metaSnap.data() as Record<string, unknown>)
     : null;
 
-  // Fallback for migration before daily state docs exist: read legacy hourly docs (up to 47h).
-  if (dailyDocs.size === 0) {
-    const legacyCount = Math.min(count, 47);
-    const refs = [];
-    for (let i = legacyCount; i >= 1; i--) {
-      refs.push(db.doc(`state_hours/${slug}_${beforeHourId - i * 3600}`));
+  // Fill any hour missing from the daily state docs from legacy hourly docs (up to 48h old).
+  const haveHours = new Set(hours.map((row) => row.hourId));
+  const legacyCount = Math.min(count, 48);
+  const legacyRefs = [];
+  for (let i = legacyCount; i >= 1; i--) {
+    const h = beforeHourId - i * 3600;
+    if (!haveHours.has(h)) {
+      legacyRefs.push(db.doc(`state_hours/${slug}_${h}`));
     }
-    if (refs.length > 0) {
-      const legacySnaps = await db.getAll(...refs);
-      if (io) io.reads += legacySnaps.length;
-      for (const snap of legacySnaps) {
-        if (!snap.exists) continue;
-        const d = snap.data() as Record<string, unknown>;
-        const tuples = decodeDocPayload<CompactStateTuple[]>(d);
-        if (!tuples) continue;
-        hours.push({ hourId: d["hourId"] as number, markets: decodeStateMarkets(league, tuples) });
-      }
+  }
+  if (legacyRefs.length > 0) {
+    const legacySnaps = await db.getAll(...legacyRefs);
+    if (io) io.reads += legacySnaps.length;
+    for (const snap of legacySnaps) {
+      if (!snap.exists) continue;
+      const d = snap.data() as Record<string, unknown>;
+      const tuples = decodeDocPayload<CompactStateTuple[]>(d);
+      if (!tuples) continue;
+      hours.push({ hourId: d["hourId"] as number, markets: decodeStateMarkets(league, tuples) });
     }
   }
 

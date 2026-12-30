@@ -18,6 +18,7 @@ import { ITEMS_OUT_PATH, LEAGUES, PHASE1_META_PATH, RAW_GGG_DIR } from "./config
 import {
   decodeDocPayload,
   encodeGz,
+  leagueSlug,
   utcDay,
   type HistoryMonthPayload,
   type ItemMeta,
@@ -27,7 +28,9 @@ import {
 import {
   acquireLock,
   createIoCounter,
+  encodeStateMarkets,
   flushCompletedDay,
+  keepDirectMarketsOnly,
   processValidatedHour,
   readCollectorMeta,
   releaseLock,
@@ -470,4 +473,68 @@ test("new league in settings immediately produces latest and today documents", a
   assert.equal((await adminDb.doc("latest/test-new-league").get()).exists, true);
   assert.equal((await adminDb.doc("today/test-new-league_currency").get()).exists, true);
   void encodeGz;
+});
+
+test("two consecutive runs on legacy hourly state_hours preserve the full prior window", { timeout: 60_000 }, async () => {
+  const sc = LEAGUES[0];
+  const lSlug = leagueSlug(sc);
+  const seedHours = 30;
+  for (let i = 0; i < seedHours; i++) {
+    const h = meta48.startHour48 + i * 3600;
+    const raw = cached48.get(h)!;
+    const leagueMarkets = keepDirectMarketsOnly(raw.markets.filter((m) => m.league === sc));
+    await adminDb.doc(`state_hours/${lSlug}_${h}`).set({
+      hourId: h,
+      league: sc,
+      updatedAtMs: 1000,
+      payloadGz: encodeGz(encodeStateMarkets(leagueMarkets)),
+    });
+  }
+  const hLastSeed = meta48.startHour48 + (seedHours - 1) * 3600;
+  const hRun1 = hLastSeed + 3600;
+  const hRun2 = hRun1 + 3600;
+  await adminDb.doc("meta/collector").set({
+    lastFinishedHour: hLastSeed,
+    lastFlushedDay: null,
+    lastRunUtc: new Date(hLastSeed * 1000).toISOString(),
+    lastError: null,
+    gaps: [],
+    lockOwner: null,
+    lockExpiresAtMs: null,
+  });
+
+  const countDirect = (doc: LatestDocPayload) => ({
+    div: doc.items.filter((it) => ((it.dm ?? 0) & 1) !== 0).length,
+    chaos: doc.items.filter((it) => ((it.dm ?? 0) & 2) !== 0).length,
+    ex: doc.items.filter((it) => ((it.dm ?? 0) & 4) !== 0).length,
+  });
+
+  // Run 1: no daily docs exist yet -> reads all 30 legacy docs, creates 1 daily doc + meta seed.
+  const s1 = await runCatchUp(adminDb, {
+    leagues: [sc],
+    itemsMeta,
+    startHourIfEmpty: hRun1,
+    nowMs: (hRun1 + 4200) * 1000,
+    skipGapRetries: true,
+    fetchHour: async (req) => (req === hRun1 ? { status: 200, data: cached48.get(req) ?? null } : { status: 404, data: null }),
+  });
+  assert.deepEqual(s1.processedHours, [hRun1]);
+  const l1 = decodeDocPayload<LatestDocPayload>((await adminDb.doc(`latest/${lSlug}`).get()).data())!;
+  const c1 = countDirect(l1);
+  assert.ok(c1.div > 100 && c1.chaos > 200 && c1.ex > 200, `Expected high Run 1 direct counts, got ${JSON.stringify(c1)}`);
+
+  // Run 2: fresh call (empty in-memory caches) now that 1 daily doc exists -> must still fill prior 30 legacy hours!
+  const s2 = await runCatchUp(adminDb, {
+    leagues: [sc],
+    itemsMeta,
+    startHourIfEmpty: hRun2,
+    nowMs: (hRun2 + 4200) * 1000,
+    skipGapRetries: true,
+    fetchHour: async (req) => (req === hRun2 ? { status: 200, data: cached48.get(req) ?? null } : { status: 404, data: null }),
+  });
+  assert.deepEqual(s2.processedHours, [hRun2]);
+  const l2 = decodeDocPayload<LatestDocPayload>((await adminDb.doc(`latest/${lSlug}`).get()).data())!;
+  const c2 = countDirect(l2);
+  assert.ok(c2.div > 100 && c2.chaos > 200 && c2.ex > 200, `Expected Run 2 to keep legacy window, got ${JSON.stringify(c2)} (Run 1 was ${JSON.stringify(c1)})`);
+  assert.ok(c2.div >= c1.div * 0.85 && c2.chaos >= c1.chaos * 0.85 && c2.ex >= c1.ex * 0.85);
 });
