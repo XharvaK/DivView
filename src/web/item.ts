@@ -3,7 +3,7 @@ import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/b
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { SITE_URL, canonicalPath, homePath, pageTitle, pairPath, parseItemRoute } from "../shared/routes.ts";
-import { changeIn, invertChange, priceIn } from "../shared/units.ts";
+import { invertChange, marketView, type DirectMarketQuote } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
@@ -59,6 +59,8 @@ let loadingOlder = false;
 let chart: CandleChart | null = null;
 /** Hourly prices the best time to trade is worked out from. */
 let habits: HourPoint[] | null = null;
+/** Direct quotes for all three markets (Exalted, Chaos, Divine) of the item currently on screen. */
+let currentMarkets: Record<UnitKey, DirectMarketQuote | null> = { ex: null, div: null, chaos: null };
 
 function readUrl(): void {
   const r = parseItemRoute(location.pathname, location.search);
@@ -109,7 +111,7 @@ function syncUrl(): void {
 
 /** What one of the left item is worth in the right item right now. */
 function currentRate(it: CompactItemLatest, u: UnitKey): number | null {
-  const p = priceIn(it, u, latest!.anchors);
+  const p = marketView(it, u, latest!.anchors).price;
   return p === null || p <= 0 ? null : flip ? 1 / p : p;
 }
 
@@ -142,9 +144,11 @@ function sideHtml(side: Side): string {
 function renderStats(extra: { vol?: string; d7?: string } = {}): void {
   const box = document.getElementById("stats");
   if (!box || !item || !latest) return;
+  const view = marketView(item, activeUnit(item), latest.anchors);
+  currentMarkets = view.directMarkets;
   const stats: Array<{ label: string; html: string; vol?: boolean }> = [];
   if (extra.vol) stats.push({ label: "VOL", html: extra.vol, vol: true });
-  const c = item.t === "g" ? null : changeIn(item, activeUnit(item), latest.anchors);
+  const c = view.trust === "g" ? null : view.c24;
   if (c !== null) stats.push({ label: "24H", html: changeHtml(flip ? invertChange(c) : c) });
   if (extra.d7) stats.push({ label: "7D", html: extra.d7 });
   box.innerHTML = stats
@@ -157,9 +161,13 @@ function renderStats(extra: { vol?: string; d7?: string } = {}): void {
 
 /** Greys the price out when it comes from few or no trades. */
 function markTrust(): void {
+  const view = marketView(item!, activeUnit(item!), latest!.anchors);
+  currentMarkets = view.directMarkets;
   const box = document.querySelector("#pair .rate-now");
-  box?.classList.toggle("is-none", item!.t === "g");
-  box?.classList.toggle("is-few", item!.t === "t");
+  box?.classList.toggle("is-none", view.trust === "g");
+  box?.classList.toggle("is-few", view.trust === "t");
+  const note = document.getElementById("chart-note");
+  if (note) note.textContent = view.label ?? "";
 }
 
 /** One is the natural amount everywhere, including swapped pairs. */
@@ -215,19 +223,20 @@ function writeResult(): void {
 
   // While the amount is being retyped the line below stays as it is, so nothing jumps.
   if (amount === null) return;
+  const view = marketView(it, u, latest!.anchors);
   const aside = $("aside");
-  if (it.t === "g") {
+  if (view.trust === "g") {
     aside.textContent =
-      it.age !== undefined
-        ? `No trades last hour (${it.age}H old)`
+      view.age !== undefined
+        ? `No trades last hour (${view.age}H old)`
         : "No trades last hour";
     return;
   }
-  if (it.un === 1) {
+  if (view.unusual) {
     aside.textContent = "Unusual price (left out of chart)";
     return;
   }
-  aside.textContent = it.t === "t" ? "Few trades last hour" : "";
+  aside.textContent = view.trust === "t" ? "Few trades last hour" : "";
 }
 
 // ------------------------------------------------------------------ controls
@@ -288,7 +297,12 @@ async function drawChart(): Promise<void> {
   chart?.clearUnless(key);
   let points: HourPoint[];
   try {
-    points = await store!.points(it, u, flip, months);
+    const res = await store!.series(it, u, flip, months);
+    points = res.points;
+    if (run === drawRun) {
+      const note = document.getElementById("chart-note");
+      if (note) note.textContent = res.label ?? "";
+    }
   } catch {
     if (run === drawRun) $("chart-error").hidden = false;
     return;
@@ -357,7 +371,7 @@ function renderFacts(points: readonly HourPoint[]): void {
   const day = points.slice(-24);
   const traded = day.reduce((s, p) => s + p.volDiv, 0);
   const now = points[points.length - 1];
-  const week = points[points.length - 169];
+  const week = now ? points.find((p) => p.tsSec === now.tsSec - 168 * 3600) : undefined;
   renderStats({
     ...(traded > 0 ? { vol: `<b>${fmtCompact(traded)}</b>${iconHtml(ORB_IDS.div, "Divine")}` } : {}),
     ...(ok(now) && ok(week) ? { d7: changeHtml((now.value / week.value - 1) * 100) } : {}),
@@ -375,7 +389,8 @@ function header(): void {
       latest = null;
       browse.close();
       if (!invalidPath) syncUrl();
-      void init();
+      void currentMarkets;
+void init();
     },
   });
 }
@@ -523,7 +538,8 @@ addEventListener("popstate", () => {
   if (latest && league === before) return showItem();
   latest = null;
   item = null;
-  void init();
+  void currentMarkets;
+void init();
 });
 
 document.addEventListener("click", (e) => {
@@ -532,7 +548,8 @@ document.addEventListener("click", (e) => {
   if (tool) return onTool(tool);
   const side = el.closest<HTMLElement>("[data-side]")?.dataset["side"];
   if (side) return browse.toggle(side as Side);
-  if (el.id === "retry") void init();
+  if (el.id === "retry") void currentMarkets;
+void init();
   if (el.id === "chart-retry") void drawChart();
 });
 
@@ -548,4 +565,5 @@ keepFresh({
   retry: () => void init(),
 });
 
+void currentMarkets;
 void init();

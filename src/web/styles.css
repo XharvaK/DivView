@@ -336,6 +336,8 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .stat-vol img { width: 1.2rem; height: 1.2rem; }
 .aside { grid-column: 1 / -1; text-align: center; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
 .aside:empty { display: none; }
+.chart-note { margin-top: 0.5rem; text-align: center; color: var(--soft); font-size: 0.9rem; }
+.chart-note:empty { display: none; }
 .best-time { margin-top: 0.8rem; text-align: center; color: var(--soft); font-size: 0.96rem; }
 .best-time:empty { display: none; }
 .best-time b { font-weight: 400; color: var(--ink); white-space: nowrap; }

@@ -1,4 +1,5 @@
 import { latestValidUntilSec } from "../shared/freshness.ts";
+import { FLAG_MULTI_MARKET, isOrbId } from "../shared/units.ts";
 import {
   LEAGUE_CONFIG,
   type CategoryName,
@@ -149,6 +150,16 @@ export async function fetchTodayCategory(
  * One month of finished days. The running month gains a day right before the first prices of a new
  * UTC day are published, so a saved copy belongs to the UTC day of the newest prices.
  */
+function closedCacheTag(data: HistoryMonthPayload, latestDay: string): string {
+  // Orb pairs and empty histories keep their original format forever; item histories containing only
+  // pre-backfill 6-tuples expire daily so a re-exported closed month refreshes automatically.
+  if (isOrbId(data.itemId) || data.itemId.startsWith("Pair/")) return "closed";
+  const tuples = Object.values(data.hours);
+  if (tuples.length === 0) return "closed";
+  const hasNew = tuples.some((t) => (t[5] & FLAG_MULTI_MARKET) !== 0 || t.length > 6);
+  return hasNew ? "closed" : latestDay;
+}
+
 export async function fetchHistoryMonth(
   league: LeagueKey,
   itemSlug: string,
@@ -162,17 +173,19 @@ export async function fetchHistoryMonth(
   if (!closed) return fetchTagged<HistoryMonthPayload>(path, latestDay);
 
   const hit = readCache<HistoryMonthPayload>(path);
-  if (hit && hit.tag === "closed") return hit.data;
+  if (hit && (hit.tag === "closed" || hit.tag === latestDay)) return hit.data;
   // Closed months are published as static files on the 2nd. Until then they are in Firestore.
   try {
     const staticRes = await fetch(`/history/${slug}/${month}/${itemSlug}.json`);
     if (staticRes.ok) {
       const data = (await staticRes.json()) as HistoryMonthPayload;
-      writeCache(path, "closed", data);
+      writeCache(path, closedCacheTag(data, latestDay), data);
       return data;
     }
   } catch {
     // Fall back to Firestore below.
   }
-  return fetchTagged<HistoryMonthPayload>(path, "closed");
+  const data = await fetchPayload<HistoryMonthPayload>(path);
+  if (data !== null) writeCache(path, closedCacheTag(data, latestDay), data);
+  return data;
 }

@@ -1,4 +1,6 @@
-import type { Unit } from "../shared/units.ts";
+import type { HourTuple, LatestMarketTuple, Unit } from "../shared/units.ts";
+
+export type { HourTuple, LatestMarketTuple };
 
 export type LeagueKey = "sc" | "hc";
 export type UnitKey = Unit;
@@ -57,6 +59,8 @@ export interface CompactItemLatest {
   un?: 1;
   sh?: 1;
   age?: number;
+  dm?: number;
+  m?: Array<LatestMarketTuple | null>;
 }
 
 export interface LatestDocPayload {
@@ -75,8 +79,6 @@ export interface LatestDocPayload {
   counts: { solid: number; thin: number; gap: number; unusual: number };
   items: CompactItemLatest[];
 }
-
-export type HourTuple = [number | null, number, number, 0 | 1 | 2, 0 | 1 | 2, number];
 
 export interface TodayCategoryPayload {
   dayUtc: string;

@@ -1,6 +1,13 @@
 import type { HourPoint } from "../shared/candles.ts";
 import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
-import { fromExalted, type OrbRates } from "../shared/units.ts";
+import {
+  FLAG_MULTI_MARKET,
+  extractSeriesPoints,
+  neededOrbRates,
+  resolveChartMarket,
+  type Anchor,
+  type OrbRates,
+} from "../shared/units.ts";
 import { fetchHistoryMonth, fetchTodayCategory } from "./firestore-client.ts";
 import { ORB_IDS, itemDocSlug } from "./format.ts";
 import {
@@ -17,6 +24,13 @@ type Hours = Map<number, HourTuple>;
 
 const HOUR = 3600;
 const ANCHORS = ["d", "c", "e"] as const;
+
+export interface SeriesResult {
+  points: HourPoint[];
+  source: Anchor;
+  converted: boolean;
+  label: string | null;
+}
 
 /** UTC months ("2026-12") from the newest one back, never before the league started. */
 export function monthsBack(latestHourId: number, hours: number, firstMonth: string): string[] {
@@ -68,64 +82,101 @@ export class SeriesStore {
   }
 
   /**
-   * Hourly prices of an item in `unit`, or with `flip` the price of one `unit` in items.
-   * Divine against Chaos comes from their own market. Everything else is stored in Exalted and
-   * converted with the rates of the same hour, or the last known ones when an orb had no trades.
+   * Single-market hourly series of an item in `unit`, or with `flip` the price of one `unit` in
+   * items. Loads only the orb rate history needed for conversion (zero when drawn directly).
    */
-  async points(item: CompactItemLatest, unit: UnitKey, flip: boolean, months: readonly string[]): Promise<HourPoint[]> {
+  async series(
+    item: CompactItemLatest,
+    unit: UnitKey,
+    flip: boolean,
+    months: readonly string[],
+  ): Promise<SeriesResult> {
     const isDiv = item.id === ORB_IDS.div;
     const isChaos = item.id === ORB_IDS.chaos;
-    const direct = (isDiv && unit === "chaos") || (isChaos && unit === "div");
+    const isEx = item.id === ORB_IDS.ex;
+    const isOrb = isDiv || isChaos || isEx;
+    const directOrb = (isDiv && unit === "chaos") || (isChaos && unit === "div");
+    const divExOrb = (isDiv && unit === "ex") || (isEx && unit === "div");
+    const chaosExOrb = (isChaos && unit === "ex") || (isEx && unit === "chaos");
     const cat = CATEGORY_NAMES[item.cat] ?? "currency";
-    const divEx = (isDiv && unit === "ex") || (item.id === ORB_IDS.ex && unit === "div");
-    const chaosEx = (isChaos && unit === "ex") || (item.id === ORB_IDS.ex && unit === "chaos");
+    const resolved = resolveChartMarket(item, unit);
 
-    const isOrb = isDiv || isChaos || item.id === ORB_IDS.ex;
-    const convert = unit !== "ex" && !direct;
+    const need = new Set<keyof OrbRates>();
+    if (isOrb) {
+      if (unit !== "ex" && !directOrb) {
+        need.add("divEx");
+        need.add("chaosEx");
+        need.add("divC");
+      }
+    } else if (item.dm === undefined) {
+      if (unit !== "ex") {
+        need.add("divEx");
+        need.add("chaosEx");
+        need.add("divC");
+      }
+    } else {
+      for (const k of neededOrbRates(resolved.source, unit)) need.add(k);
+    }
 
     const load = (wanted: boolean, id: string): Promise<Hours> | null =>
       wanted ? this.hours(id, "currency", months) : null;
-    const [main, divExHours, chaosExHours, divCHours, exalted] = await Promise.all([
-      this.hours(direct ? PAIR_DIV_CHAOS_ID : item.id, direct ? "currency" : cat, months),
-      load(convert, ORB_IDS.div),
-      load(convert, ORB_IDS.chaos),
-      load(convert, PAIR_DIV_CHAOS_ID),
-      load(divEx || chaosEx, ORB_IDS.ex),
+
+    const mainPromise = this.hours(directOrb ? PAIR_DIV_CHAOS_ID : item.id, directOrb ? "currency" : cat, months);
+    const exaltedPromise = load(divExOrb || chaosExOrb, ORB_IDS.ex);
+    const divExPromise = load(need.has("divEx"), ORB_IDS.div);
+    const chaosExPromise = load(need.has("chaosEx"), ORB_IDS.chaos);
+    const divCPromise = load(need.has("divC"), PAIR_DIV_CHAOS_ID);
+
+    let [main, divExHours, chaosExHours, divCHours, exalted] = await Promise.all([
+      mainPromise,
+      divExPromise,
+      chaosExPromise,
+      divCPromise,
+      exaltedPromise,
     ]);
-    if (main.size === 0) return [];
+    if (main.size === 0) {
+      return { points: [], source: resolved.source, converted: resolved.converted, label: resolved.label };
+    }
 
-    const out: HourPoint[] = [];
-    const rates: OrbRates = { divEx: null, chaosEx: null, divC: null };
-    for (let h = Math.min(...main.keys()); h <= this.latestHourId; h += HOUR) {
-      const tuple = main.get(h);
-      rates.divEx = divExHours?.get(h)?.[0] ?? rates.divEx;
-      rates.chaosEx = chaosExHours?.get(h)?.[0] ?? rates.chaosEx;
-      rates.divC = divCHours?.get(h)?.[0] ?? rates.divC;
-      let value = tuple?.[0] ?? null;
-      if (value !== null && direct) value = isDiv ? value : 1 / value;
-      else if (value !== null) value = fromExalted(value, isOrb ? "e" : ANCHORS[tuple![4]], unit, rates);
-      if (value !== null && flip) value = 1 / value;
-
-      // An orb's own volume belongs to its busiest market, which is Divine against Chaos. The Exalted
-      // side says which market it measured, so it is used for the two Exalted pairs.
-      let volDiv = tuple?.[1] ?? 0;
-      if (exalted) {
-        const ex = exalted.get(h);
-        volDiv = ex && ex[4] === (divEx ? 0 : 1) ? ex[1] : 0;
+    // If mixed old 6-tuples exist for the drawn non-Exalted market, load orb rates to convert them from Exalted.
+    if (!isOrb && item.dm !== undefined && unit !== "ex") {
+      let hasOldSameMarket = false;
+      for (const t of main.values()) {
+        const isMulti = (t[5] & FLAG_MULTI_MARKET) !== 0 || t.length > 6;
+        if (!isMulti && ANCHORS[t[4]] === resolved.source) {
+          hasOldSameMarket = true;
+          break;
+        }
       }
-      out.push({
-        tsSec: h,
-        value,
-        volDiv,
-        trust: tuple?.[3] ?? 0,
-        unusual: tuple ? (tuple[5] & 1) !== 0 : false,
-      });
+      if (hasOldSameMarket) {
+        const [d, c, dc] = await Promise.all([
+          divExHours ?? this.hours(ORB_IDS.div, "currency", months),
+          chaosExHours ?? this.hours(ORB_IDS.chaos, "currency", months),
+          divCHours ?? this.hours(PAIR_DIV_CHAOS_ID, "currency", months),
+        ]);
+        divExHours = d;
+        chaosExHours = c;
+        divCHours = dc;
+      }
     }
-    // Volume known for only a few of the hours would read as "nobody traded" in all the others.
-    if (exalted && out.filter((p) => p.volDiv > 0).length < out.filter((p) => p.value !== null).length / 2) {
-      for (const p of out) p.volDiv = 0;
-    }
-    return out;
+
+    return extractSeriesPoints({
+      item,
+      unit,
+      flip,
+      latestHourId: this.latestHourId,
+      hours: main,
+      orbHours: {
+        ...(divExHours ? { divEx: divExHours } : {}),
+        ...(chaosExHours ? { chaosEx: chaosExHours } : {}),
+        ...(divCHours ? { divC: divCHours } : {}),
+        ...(exalted ? { exalted } : {}),
+      },
+    });
+  }
+
+  async points(item: CompactItemLatest, unit: UnitKey, flip: boolean, months: readonly string[]): Promise<HourPoint[]> {
+    return (await this.series(item, unit, flip, months)).points;
   }
 
   /** Months that exist but are not in `months` yet, newest first. */

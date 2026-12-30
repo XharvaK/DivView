@@ -1,7 +1,7 @@
 import "./styles.css";
 import { homePath, pairPath } from "../shared/routes.ts";
 import { PAIR_DIV_CHAOS_ID } from "../shared/types.ts";
-import { changeIn, priceIn } from "../shared/units.ts";
+import { marketView, priceIn } from "../shared/units.ts";
 import { categoriesIn, categoryOf } from "./categories.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
 import { fetchHistoryMonth, fetchLatest } from "./firestore-client.ts";
@@ -90,24 +90,26 @@ function syncUrl(): void {
 
 /** The percentage that belongs to the price as shown. */
 function shownChange(item: CompactItemLatest): number | null {
-  return item.t === "g" ? null : changeIn(item, unitOfItem(item), data!.anchors);
+  const view = marketView(item, unitOfItem(item), data!.anchors);
+  return view.trust === "g" ? null : view.c24;
 }
 
 function noteFor(item: CompactItemLatest): { cls: string; title: string } {
+  const view = marketView(item, unitOfItem(item), data!.anchors);
   const notes: string[] = [];
   let cls = "";
-  if (item.t === "g") {
+  if (view.trust === "g") {
     cls = "none";
     notes.push(
-      item.age !== undefined
-        ? `no trades last hour, price is ${item.age} ${item.age === 1 ? "hour" : "hours"} old`
+      view.age !== undefined
+        ? `no trades last hour, price is ${view.age} ${view.age === 1 ? "hour" : "hours"} old`
         : "no trades last hour",
     );
-  } else if (item.t === "t") {
+  } else if (view.trust === "t") {
     cls = "few";
     notes.push("few trades");
   }
-  if (item.un === 1) notes.push("unusual price");
+  if (view.unusual) notes.push("unusual price");
   return { cls, title: notes.length > 0 ? `${item.n}: ${notes.join(", ")}` : "" };
 }
 
@@ -284,22 +286,25 @@ function renderHead(): void {
 
 function rowHtml(item: CompactItemLatest, isFav: boolean): string {
   const u = unitOfItem(item);
+  const view = marketView(item, u, data!.anchors);
   const { cls, title } = noteFor(item);
-  const traded = item.vDiv > 0 ? `${fmtCompact(item.vDiv)}${iconHtml(ORB_IDS.div, "Divine", true)}` : "·";
-  return `<tr class="${cls}"${title ? ` title="${esc(title)}"` : ""}><td class="col-name"><div>${starHtml(item.s, esc(item.n), isFav)}${iconHtml(item.id, "", true)}<a href="${itemHref(item.s, league)}">${esc(item.n)}</a></div></td><td class="col-price">${pricedHtml(priceIn(item, u, data!.anchors), u)}</td><td class="col-change">${changeHtml(shownChange(item))}</td><td class="col-traded"><span class="price">${traded}</span></td></tr>`;
+  const traded = view.volDiv > 0 ? `${fmtCompact(view.volDiv)}${iconHtml(ORB_IDS.div, "Divine", true)}` : "·";
+  return `<tr class="${cls}"${title ? ` title="${esc(title)}"` : ""}><td class="col-name"><div>${starHtml(item.s, esc(item.n), isFav)}${iconHtml(item.id, "", true)}<a href="${itemHref(item.s, league)}">${esc(item.n)}</a></div></td><td class="col-price">${pricedHtml(view.price, u)}</td><td class="col-change">${changeHtml(view.trust === "g" ? null : view.c24)}</td><td class="col-traded"><span class="price">${traded}</span></td></tr>`;
 }
 
 function compare(a: CompactItemLatest, b: CompactItemLatest): number {
   const byName = a.n.localeCompare(b.n);
   if (sort.key === "name") return byName * sort.dir;
-  const value = (it: CompactItemLatest): number | null =>
-    sort.key === "price" ? it.pEx : sort.key === "change" ? shownChange(it) : it.vDiv;
-  const x = value(a);
-  const y = value(b);
+  const va = marketView(a, unitOfItem(a), data!.anchors);
+  const vb = marketView(b, unitOfItem(b), data!.anchors);
+  const value = (it: CompactItemLatest, v: typeof va): number | null =>
+    sort.key === "price" ? it.pEx : sort.key === "change" ? (v.trust === "g" ? null : v.c24) : v.volDiv;
+  const x = value(a, va);
+  const y = value(b, vb);
   // Items without a value go last, whichever way the column is sorted.
   if (x === null || y === null) return x === y ? byName : x === null ? 1 : -1;
   // One odd trade in a thin market would lead every list of changes, so those follow the solid ones.
-  if (sort.key === "change" && a.t !== b.t) return a.t === "s" ? -1 : b.t === "s" ? 1 : 0;
+  if (sort.key === "change" && va.trust !== vb.trust) return va.trust === "s" ? -1 : vb.trust === "s" ? 1 : 0;
   return (x - y) * sort.dir || byName;
 }
 
