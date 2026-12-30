@@ -63,6 +63,7 @@ export interface PairPathOptions {
   league: LeagueKey;
   interval?: Interval;
   log?: boolean;
+  band?: boolean;
 }
 
 export function pairPath(opts: PairPathOptions): string {
@@ -86,6 +87,7 @@ export function pairPath(opts: PairPathOptions): string {
   const q = new URLSearchParams();
   if (opts.interval && opts.interval !== "1h") q.set("i", opts.interval);
   if (opts.log) q.set("log", "1");
+  if (opts.band) q.set("band", "1");
   const qs = q.toString();
   return qs ? `${path}?${qs}` : path;
 }
@@ -97,6 +99,7 @@ export interface ParsedItemRoute {
   flip: boolean;
   interval: Interval;
   showLog: boolean;
+  showBand: boolean;
   invalidPath: boolean;
 }
 
@@ -119,6 +122,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
   const params = new URLSearchParams(search);
   const interval = parseInterval(params);
   const showLog = params.get("log") === "1";
+  const showBand = params.get("band") === "1";
   let league: LeagueKey = params.get("league") === "hc" ? "hc" : "sc";
 
   const isLegacy =
@@ -139,6 +143,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
       flip,
       interval,
       showLog,
+      showBand,
       invalidPath: false,
     };
   }
@@ -154,7 +159,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
   }
 
   if (segments.length === 0) {
-    return { league, wanted: "divine-orb", unit: null, flip: false, interval, showLog, invalidPath: false };
+    return { league, wanted: "divine-orb", unit: null, flip: false, interval, showLog, showBand, invalidPath: false };
   }
   if (segments.length === 1) {
     return {
@@ -164,6 +169,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
       flip: false,
       interval,
       showLog,
+      showBand,
       invalidPath: false,
     };
   }
@@ -179,6 +185,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
         flip: false,
         interval,
         showLog,
+        showBand,
         invalidPath: false,
       };
     }
@@ -190,6 +197,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
         flip: true,
         interval,
         showLog,
+        showBand,
         invalidPath: false,
       };
     }
@@ -202,6 +210,7 @@ export function parseItemRoute(pathname: string, search: string): ParsedItemRout
     flip: false,
     interval,
     showLog,
+    showBand,
     invalidPath: true,
   };
 }

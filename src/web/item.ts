@@ -5,6 +5,7 @@ import { buildGapLine, gapOrbLabel } from "../shared/gap-line.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { SITE_URL, canonicalPath, homePath, pageTitle, pairPath, parseItemRoute } from "../shared/routes.ts";
 import { invertChange, marketView } from "../shared/units.ts";
+import { candleUsualRange } from "../shared/usual-range.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
@@ -47,6 +48,7 @@ let unit: UnitKey | null;
 let flip: boolean;
 let interval: Interval;
 let showLog: boolean;
+let showBand = false;
 let invalidPath = false;
 let amount: number | null = null;
 
@@ -69,6 +71,7 @@ function readUrl(): void {
   flip = r.flip;
   interval = r.interval;
   showLog = r.showLog;
+  showBand = r.showBand;
   invalidPath = r.invalidPath;
 }
 
@@ -99,6 +102,7 @@ function pageUrl(): string {
     league,
     interval,
     log: showLog,
+    band: showBand,
   });
 }
 
@@ -273,9 +277,11 @@ function renderGapLine(): void {
 
 function renderTools(): void {
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.["tool"];
+  const bandAllowed = interval === "1h" || interval === "4h";
   $("tools").innerHTML = `<div class="tabs left" role="group" aria-label="Chart tools">
       <button type="button" class="log" data-tool="log" aria-pressed="${showLog}" aria-label="Logarithmic scale" title="Equal steps for equal percentages. Useful when a price has multiplied."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5V19.5H20.5M2.8 5.5H5M2.8 8.5H5M2.8 13.5H5"/><path d="M7.5 17.5C8.5 10.5 12.5 6.8 20 5.5"/></svg></button>
       <button type="button" class="ruler" data-tool="measure" aria-pressed="${chart?.armed ?? false}" aria-label="Measure a move" title="Measure a move between two points. Or hold Shift and click."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15.5 12.5-12.5 5.5 5.5L8.5 21ZM7 11.5l2 2M10 8.5l2.7 2.7M13 5.5l2 2"/></svg></button>
+      <button type="button" class="band" data-tool="band" aria-pressed="${bandAllowed && showBand}"${bandAllowed ? "" : " disabled"} aria-label="Usual range" title="Where the price mostly was in the last 24 hours"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5C7 3.5 10 4 13 6.5S18.5 9 21 5.5M3 19.5C7 14.5 10 15 13 17.5S18.5 20 21 16.5"/><path d="M3 14.5C7 9 10 9.5 13 12S18.5 14.5 21 11" stroke-dasharray="1.5 3"/></svg></button>
     </div>
     <button type="button" class="swap" data-tool="swap" aria-pressed="${flip}" aria-label="Swap pair" title="Turn the pair around"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg></button>
     <div class="tabs right" role="group" aria-label="Interval">
@@ -290,7 +296,10 @@ function onTool(name: string): void {
     return;
   }
   if (name === "log") showLog = !showLog;
-  else if (name === "swap") {
+  else if (name === "band") {
+    if (interval !== "1h" && interval !== "4h") return;
+    showBand = !showBand;
+  } else if (name === "swap") {
     flip = !flip;
     amount = 1;
   } else if (name.startsWith("i-")) {
@@ -343,6 +352,7 @@ async function drawChart(): Promise<void> {
   $("chart-error").hidden = true;
 
   const candles = buildCandles(points, interval);
+  const band = showBand ? candleUsualRange(points, candles, interval) : null;
   chart ??= new CandleChart(box, { needOlder: () => void loadOlder(), armed: renderTools });
   chart.update({
     key,
@@ -351,6 +361,7 @@ async function drawChart(): Promise<void> {
     unitLabel: flip ? it.n : ORB_NAMES[u],
     title: flip ? ORB_FULL_NAMES[u] : it.n,
     log: showLog,
+    band,
   });
   renderFacts(points);
   void learnHabits(it, u, run);

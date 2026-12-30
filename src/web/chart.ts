@@ -1,4 +1,5 @@
 import { niceTicks, slotBounds, slotIndexAt, type Candle, type Interval, type SlotBounds } from "../shared/candles.ts";
+import type { BandPoint } from "../shared/usual-range.ts";
 import { esc, fmtCompact, fmtNum, formatLocalTime } from "./format.ts";
 
 export interface ChartData {
@@ -9,6 +10,7 @@ export interface ChartData {
   unitLabel: string;
   title: string;
   log: boolean;
+  band: ReadonlyArray<BandPoint | null> | null;
 }
 
 const AXIS_BOTTOM = 30;
@@ -138,6 +140,9 @@ export class CandleChart {
     this.data = data;
     this.lastPriced = data.candles.findLastIndex((c) => c.close !== null || c.unusual !== null);
     const prices = data.candles.flatMap((c) => (c.close === null ? [] : [c.high!, c.low!, c.close]));
+    if (data.band) {
+      for (const b of data.band) if (b) prices.push(b.low, b.high);
+    }
     this.labelChars = prices.reduce((max, v) => Math.max(max, fmtNum(v).length), 0);
     if (same) {
       // New candles move the chart along at its newest end. Whoever looks at the past keeps their place.
@@ -606,6 +611,38 @@ export class CandleChart {
       .join("");
   }
 
+  private drawBand(band: ReadonlyArray<BandPoint | null> | null, f: Frame, yOf: (v: number) => number): string {
+    if (!band || band.length < 2) return "";
+    const from = Math.max(0, f.first - 1);
+    const to = Math.min(band.length - 1, f.last + 1);
+    let out = "";
+    let i = from;
+    while (i <= to) {
+      if (!band[i]) {
+        i++;
+        continue;
+      }
+      const start = i;
+      while (i <= to && band[i]) i++;
+      const end = i - 1;
+      if (end - start + 1 < 2) continue;
+      const top: string[] = [];
+      const bot: string[] = [];
+      for (let k = start; k <= end; k++) {
+        const b = band[k]!;
+        const x = px(f.xOf(k));
+        top.push(`${k === start ? "M" : "L"}${x} ${px(yOf(b.high))}`);
+        bot.push(`${k === start ? "M" : "L"}${x} ${px(yOf(b.low))}`);
+      }
+      const botRev: string[] = [];
+      for (let k = end; k >= start; k--) {
+        botRev.push(`L${px(f.xOf(k))} ${px(yOf(band[k]!.low))}`);
+      }
+      out += `<path class="usual" d="${top.join("")}${botRev.join("")}Z"/><path class="usual-edge" d="${top.join("")}"/><path class="usual-edge" d="${bot.join("")}"/>`;
+    }
+    return out;
+  }
+
   private drawCandles(data: ChartData, f: Frame): string | null {
     const seen = data.candles.slice(f.first, f.last + 1);
     const priced = seen.filter((c) => c.close !== null);
@@ -616,11 +653,27 @@ export class CandleChart {
     const hi = Math.max(...(highs.length > 0 ? highs : odd));
     const lo = Math.min(...(lows.length > 0 ? lows : odd));
 
-    const useLog = data.log && lo > 0;
+    let scaleHi = hi;
+    let scaleLo = lo;
+    if (data.band) {
+      const bandEnd = Math.min(data.band.length - 1, f.last);
+      for (let i = Math.max(0, f.first); i <= bandEnd; i++) {
+        const b = data.band[i];
+        if (!b) continue;
+        // Single isolated points draw no area, so only include points belonging to a run of >= 2.
+        const hasPrev = i > 0 && data.band[i - 1] !== null;
+        const hasNext = i < data.band.length - 1 && data.band[i + 1] !== null;
+        if (!hasPrev && !hasNext) continue;
+        if (b.high > scaleHi) scaleHi = b.high;
+        if (b.low < scaleLo) scaleLo = b.low;
+      }
+    }
+
+    const useLog = data.log && scaleLo > 0;
     const t = (v: number): number => (useLog ? Math.log(v) : v);
-    const room = t(hi) - t(lo) || (useLog ? 0.1 : hi * 0.04 || 1);
-    const a = t(lo) - room * 0.09;
-    const b = t(hi) + room * 0.09;
+    const room = t(scaleHi) - t(scaleLo) || (useLog ? 0.1 : scaleHi * 0.04 || 1);
+    const a = t(scaleLo) - room * 0.09;
+    const b = t(scaleHi) + room * 0.09;
     const yOf = (v: number): number => PAD_TOP + ((b - t(v)) / (b - a)) * (f.plotBottom - PAD_TOP);
     const back = (y: number): number => {
       const v = b - ((y - PAD_TOP) / (f.plotBottom - PAD_TOP)) * (b - a);
@@ -642,6 +695,7 @@ export class CandleChart {
       nowShown ? nowY : null,
     );
 
+    const bandSvg = this.drawBand(data.band, f, yOf);
     const bw = clamp(f.cell * 0.68, 1.2, 46);
     const maxVol = Math.max(...seen.map((c) => c.volDiv)) || 1;
     let marks = "";
@@ -688,7 +742,7 @@ export class CandleChart {
         ? `${data.title}, from ${fmtNum(first.open)} to ${fmtNum(end.close)} ${data.unitLabel}, between ${fmtNum(lo)} and ${fmtNum(hi)}. Use the arrow keys to read single candles.`
         : `${data.title}, only unusual prices in this time`,
     );
-    return `${grid}<g clip-path="url(#plot-clip)">${marks}</g>${extremes}${nowTag}${this.drawMeasure(f, yOf)}${this.crosshair(data, f, (y) => fmtNum(back(y)))}`;
+    return `${grid}<g clip-path="url(#plot-clip)">${bandSvg}${marks}</g>${extremes}${nowTag}${this.drawMeasure(f, yOf)}${this.crosshair(data, f, (y) => fmtNum(back(y)))}`;
   }
 
   private tag(f: Frame, y: number, text: string, cls: string): string {

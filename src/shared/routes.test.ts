@@ -46,19 +46,28 @@ test("pairPath builds clean non-orb item URLs", () => {
   );
 });
 
-test("pairPath appends only non-default interval and log params", () => {
+test("pairPath appends only non-default interval, log, and band params", () => {
   assert.equal(
-    pairPath({ itemSlug: "divine-orb", unit: "ex", flip: false, league: "sc", interval: "1h", log: false }),
+    pairPath({ itemSlug: "divine-orb", unit: "ex", flip: false, league: "sc", interval: "1h", log: false, band: false }),
     "/divine/exalted",
   );
   assert.equal(
-    pairPath({ itemSlug: "divine-orb", unit: "ex", flip: false, league: "sc", interval: "4h", log: true }),
-    "/divine/exalted?i=4h&log=1",
+    pairPath({ itemSlug: "divine-orb", unit: "ex", flip: false, league: "sc", interval: "4h", log: true, band: true }),
+    "/divine/exalted?i=4h&log=1&band=1",
   );
+  assert.equal(
+    pairPath({ itemSlug: "regal-orb", unit: "ex", defaultUnit: "ex", flip: false, league: "sc", interval: "1d", band: true }),
+    "/regal-orb?i=1d&band=1",
+  );
+  const parsed = parseItemRoute("/regal-orb", "?i=1d&band=1");
+  assert.equal(parsed.interval, "1d");
+  assert.equal(parsed.showBand, true);
+  assert.equal(canonicalPath("regal-orb", "ex", "sc"), "/regal-orb");
+  assert.equal(canonicalPath("divine-orb", "chaos", "sc").includes("band"), false);
 });
 
 test("parseItemRoute handles legacy /item.html links", () => {
-  const r = parseItemRoute("/item.html", "?item=divine-orb&unit=chaos&flip=1");
+  const r = parseItemRoute("/item.html", "?item=divine-orb&unit=chaos&flip=1&band=1");
   assert.deepEqual(r, {
     league: "sc",
     wanted: "divine-orb",
@@ -66,11 +75,20 @@ test("parseItemRoute handles legacy /item.html links", () => {
     flip: true,
     interval: "1h",
     showLog: false,
+    showBand: true,
     invalidPath: false,
   });
   assert.equal(
-    pairPath({ itemSlug: r.wanted, unit: r.unit!, flip: r.flip, league: r.league, interval: r.interval, log: r.showLog }),
-    "/chaos/divine",
+    pairPath({
+      itemSlug: r.wanted,
+      unit: r.unit!,
+      flip: r.flip,
+      league: r.league,
+      interval: r.interval,
+      log: r.showLog,
+      band: r.showBand,
+    }),
+    "/chaos/divine?band=1",
   );
 });
 
@@ -82,6 +100,7 @@ test("parseItemRoute handles clean paths, orb aliases, and invalid paths", () =>
     flip: false,
     interval: "1h",
     showLog: false,
+    showBand: false,
     invalidPath: false,
   });
   assert.deepEqual(parseItemRoute("/chaos-orb/divine-orb", ""), {
@@ -91,6 +110,7 @@ test("parseItemRoute handles clean paths, orb aliases, and invalid paths", () =>
     flip: false,
     interval: "1h",
     showLog: false,
+    showBand: false,
     invalidPath: false,
   });
   assert.deepEqual(parseItemRoute("/hc/divine/fracturing-orb", "?i=1d&log=1"), {
@@ -100,6 +120,7 @@ test("parseItemRoute handles clean paths, orb aliases, and invalid paths", () =>
     flip: true,
     interval: "1d",
     showLog: true,
+    showBand: false,
     invalidPath: false,
   });
   assert.deepEqual(parseItemRoute("/fracturing-orb/exalted", ""), {
@@ -109,6 +130,7 @@ test("parseItemRoute handles clean paths, orb aliases, and invalid paths", () =>
     flip: false,
     interval: "1h",
     showLog: false,
+    showBand: false,
     invalidPath: false,
   });
   assert.equal(parseItemRoute("/divine/divine", "").invalidPath, true);
