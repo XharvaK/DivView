@@ -3,7 +3,8 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { computeLeagueSeries, getTrustThresholds } from "../shared/pricing.ts";
+import { priceListId, priceListText } from "../shared/price-list.ts";
+import { computeLeagueSeriesWithSeed, getTrustThresholds } from "../shared/pricing.ts";
 import {
   PAIR_DIV_CHAOS_ID,
   type HourLeagueSnapshot,
@@ -36,10 +37,12 @@ import {
   type TodayCategoryPayload,
 } from "./schema.ts";
 import {
+  buildDailyStatePayload,
   commitOps,
   createIoCounter,
-  encodeStateMarkets,
+  dayEndHourId,
   keepDirectMarketsOnly,
+  type StateMetaPayload,
   type StoreWriteOp,
 } from "./store.ts";
 
@@ -291,7 +294,11 @@ async function main(): Promise<void> {
     const nonEmpty = input.filter((x) => x.markets.length > 0);
     if (nonEmpty.length === 0) continue;
 
-    const series = computeLeagueSeries(nonEmpty, league, getTrustThresholds(league));
+    const { snapshots: series, state: endSeed } = computeLeagueSeriesWithSeed(
+      nonEmpty,
+      league,
+      getTrustThresholds(league),
+    );
     const stability = computeStabilitySummary(series);
     console.log(`Stability [${league}] (${series.length} hours):`);
     for (const b of stability.buckets) {
@@ -423,23 +430,50 @@ async function main(): Promise<void> {
       counts.today++;
     }
 
-    // Trailing 48 state_hours so the next live hourly tick has full 24h anchor + 24h comparison.
-    const trailingRaw = nonEmpty.slice(-48);
-    for (const row of trailingRaw) {
-      const compactState = encodeStateMarkets(row.markets);
+    // Trailing 8 UTC days as daily state docs + seed meta so live hourly runs have full 168h window.
+    const cutoffDay = utcDay(latestHour - 7 * 24 * 3600);
+    const trailingByDay = new Map<string, Array<{ hourId: number; markets: RawMarketRecord[] }>>();
+    for (const row of nonEmpty) {
+      const d = utcDay(row.hourId);
+      if (d < cutoffDay) continue;
+      const list = trailingByDay.get(d) ?? [];
+      list.push(row);
+      trailingByDay.set(d, list);
+    }
+    for (const [dayUtc, rows] of [...trailingByDay.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const dailyState = buildDailyStatePayload(dayUtc, rows);
       ops.push({
-        refPath: `state_hours/${lSlug}_${row.hourId}`,
+        refPath: `state_hours/${lSlug}_day_${dayUtc}`,
         data: {
-          hourId: row.hourId,
+          dayUtc,
+          hourId: dayEndHourId(dayUtc),
           league,
           updatedAtMs: nowMs,
-          payloadGz: encodeGz(compactState),
+          payloadGz: encodeGz(dailyState),
         },
       });
       counts.state_hours++;
     }
 
-    // Latest doc built from trailing 48 snapshots.
+    const prevState =
+      nonEmpty.length >= 2
+        ? computeLeagueSeriesWithSeed(nonEmpty.slice(0, -1), league, getTrustThresholds(league)).state
+        : null;
+    const stateMeta: StateMetaPayload = {
+      curr: { hourId: latestHour, seed: endSeed },
+      prev: prevState ? { hourId: nonEmpty[nonEmpty.length - 2]!.hourId, seed: prevState } : null,
+    };
+    ops.push({
+      refPath: `state_hours/${lSlug}_meta`,
+      data: {
+        league,
+        updatedAtMs: nowMs,
+        payloadGz: encodeGz(stateMeta),
+      },
+    });
+    counts.state_hours++;
+
+    // Latest doc built from trailing 48 snapshots (plus plain-text price list for AI assistants).
     const latestPayload = buildLatestPayload(series.slice(-48), itemsMeta, null);
     ops.push({
       refPath: `latest/${lSlug}`,
@@ -448,6 +482,16 @@ async function main(): Promise<void> {
         league,
         updatedAtMs: nowMs,
         payloadGz: encodeGz(latestPayload),
+      },
+    });
+    counts.latest++;
+    ops.push({
+      refPath: `latest/${priceListId(lSlug)}`,
+      data: {
+        hourId: latestHour,
+        league,
+        updatedAtMs: nowMs,
+        text: priceListText(latestPayload),
       },
     });
     counts.latest++;

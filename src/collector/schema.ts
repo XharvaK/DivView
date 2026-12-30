@@ -4,9 +4,35 @@ import {
   ANCHOR_IDS,
   type AnchorId,
   type HourLeagueSnapshot,
+  type MarketKey,
   type RawHourResponse,
   type RawMarketRecord,
 } from "../shared/types.ts";
+import {
+  FLAG_MULTI_MARKET,
+  FLAG_SHIFTED,
+  FLAG_UNUSUAL,
+  FLAG_UNUSUAL_C,
+  FLAG_UNUSUAL_D,
+  FLAG_UNUSUAL_E,
+  MARKET_INDEX,
+  convertChange,
+  marketView,
+  type AnchorQuotes,
+  type HourTuple,
+  type LatestMarketTuple,
+} from "../shared/units.ts";
+
+export {
+  FLAG_MULTI_MARKET,
+  FLAG_SHIFTED,
+  FLAG_UNUSUAL,
+  FLAG_UNUSUAL_C,
+  FLAG_UNUSUAL_D,
+  FLAG_UNUSUAL_E,
+  type HourTuple,
+  type LatestMarketTuple,
+};
 
 export type ItemCategory =
   | "currency"
@@ -59,6 +85,8 @@ export interface CompactItemLatest {
   un?: 1; // unusual (>5x or <0.2x 24h median)
   sh?: 1; // anchor shifted
   age?: number; // gap age hours
+  dm?: number; // direct market bitmask (1=d, 2=c, 4=e; >=80% traded in trailing 168h)
+  m?: Array<LatestMarketTuple | null>; // [d, c, e] direct quotes (trailing nulls trimmed)
 }
 
 export interface LatestDocPayload {
@@ -77,9 +105,6 @@ export interface LatestDocPayload {
   counts: { solid: number; thin: number; gap: number; unusual: number };
   items: CompactItemLatest[];
 }
-
-// Tuple for compact hourly storage: [priceEx, volDiv, units, trustCode(0=gap,1=thin,2=solid), anc(0=d,1=c,2=e), flags(bit1=unusual,bit2=shifted)]
-export type HourTuple = [number | null, number, number, 0 | 1 | 2, 0 | 1 | 2, number];
 
 export interface TodayCategoryPayload {
   dayUtc: string; // YYYY-MM-DD
@@ -187,6 +212,18 @@ export function roundSig(v: number | null, sig = 5): number | null {
   return Number(v.toPrecision(sig));
 }
 
+export function roundVol(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  if (v >= 100) return Math.round(v);
+  if (v >= 10) return Number(v.toFixed(1));
+  return Number(v.toFixed(2));
+}
+
+export function roundPct(v: number | null): number | null {
+  if (v === null || !Number.isFinite(v)) return null;
+  return Number(v.toFixed(1));
+}
+
 export function classifyCategory(itemId: string, itemClass = ""): ItemCategory {
   if (itemClass === "Omen" || itemId.includes("/Omen")) return "omens";
   if (itemClass === "SoulCore" || itemId.includes("/SoulCores/")) return "soulcores";
@@ -277,25 +314,68 @@ function pctChange(curr: number | null, prev: number | null | undefined): number
   return Number((((curr / prev) - 1) * 100).toFixed(2));
 }
 
+const MARKET_KEYS: readonly MarketKey[] = ["d", "c", "e"];
+const UNUSUAL_BIT: Readonly<Record<MarketKey, number>> = {
+  d: FLAG_UNUSUAL_D,
+  c: FLAG_UNUSUAL_C,
+  e: FLAG_UNUSUAL_E,
+};
+
 export function buildHourTupleForItem(snap: HourLeagueSnapshot, itemId: string): HourTuple | null {
   const it = snap.items[itemId];
-  if (it) {
-    const flags = (it.isUnusual ? 1 : 0) | (it.anchorChanged ? 2 : 0);
-    return [
-      roundSig(it.priceInExalted, 5),
-      Number((it.volumeInDivine ?? 0).toFixed(2)),
-      it.itemVolume,
-      it.trust === "solid" ? 2 : 1,
-      anchorNum(it.sourceAnchor),
-      flags,
-    ];
-  }
   const gap = snap.gaps[itemId];
-  if (gap) {
-    const flags = gap.anchorChanged ? 2 : 0;
-    return [null, 0, 0, 0, anchorNum(gap.selectedAnchor), flags];
+  if (!it && !gap) return null;
+
+  // Rule 6: the three orbs against each other keep their original 6-tuple format.
+  if (ANCHOR_SET.has(itemId)) {
+    if (it) {
+      const flags = (it.isUnusual ? FLAG_UNUSUAL : 0) | (it.anchorChanged ? FLAG_SHIFTED : 0);
+      return [
+        roundSig(it.priceInExalted, 5),
+        Number((it.volumeInDivine ?? 0).toFixed(2)),
+        it.itemVolume,
+        it.trust === "solid" ? 2 : 1,
+        anchorNum(it.sourceAnchor),
+        flags,
+      ];
+    }
+    return [null, 0, 0, 0, anchorNum(gap!.selectedAnchor), gap!.anchorChanged ? FLAG_SHIFTED : 0];
   }
-  return null;
+
+  const itemMarkets = snap.marketsByItem?.[itemId] ?? {};
+  let flags = FLAG_MULTI_MARKET;
+  if (it) {
+    if (it.isUnusual) flags |= FLAG_UNUSUAL;
+    if (it.anchorChanged) flags |= FLAG_SHIFTED;
+  } else if (gap?.anchorChanged) {
+    flags |= FLAG_SHIFTED;
+  }
+  for (const mk of MARKET_KEYS) {
+    if (itemMarkets[mk]?.isUnusual) flags |= UNUSUAL_BIT[mk];
+  }
+
+  const base: HourTuple = it
+    ? [
+        roundSig(it.priceInExalted, 5),
+        roundVol(it.volumeInDivine ?? 0),
+        it.itemVolume,
+        it.trust === "solid" ? 2 : 1,
+        anchorNum(it.sourceAnchor),
+        flags,
+      ]
+    : [null, 0, 0, 0, anchorNum(gap!.selectedAnchor), flags];
+
+  const ext: Array<number | null> = [];
+  for (const mk of MARKET_KEYS) {
+    const pm = itemMarkets[mk];
+    if (pm) {
+      ext.push(roundSig(pm.price, 5), roundVol(pm.volumeInDivine ?? 0));
+    } else {
+      ext.push(null, null);
+    }
+  }
+  while (ext.length > 0 && ext[ext.length - 1] === null) ext.pop();
+  return [...base, ...ext] as HourTuple;
 }
 
 export function buildLatestPayload(
@@ -309,6 +389,24 @@ export function buildLatestPayload(
   const anchorDivEx = latest.anchors.divineInExalted?.priceInAnchor ?? null;
   const anchorChaosEx = latest.anchors.chaosInExalted?.priceInAnchor ?? null;
   const anchorDivC = latest.anchors.divineInChaos?.priceInAnchor ?? null;
+
+  const anchorQuotes: AnchorQuotes = {
+    divEx: {
+      p: roundSig(anchorDivEx, 5),
+      c24: pctChange(anchorDivEx, prev24?.anchors.divineInExalted?.priceInAnchor),
+      vDiv: latest.anchors.divineInExalted?.itemVolume ?? 0,
+    },
+    chaosEx: {
+      p: roundSig(anchorChaosEx, 5),
+      c24: pctChange(anchorChaosEx, prev24?.anchors.chaosInExalted?.priceInAnchor),
+      vDiv: Number((latest.anchors.chaosInExalted?.volumeInDivine ?? 0).toFixed(0)),
+    },
+    divC: {
+      p: roundSig(anchorDivC, 5),
+      c24: pctChange(anchorDivC, prev24?.anchors.divineInChaos?.priceInAnchor),
+      vDiv: latest.anchors.divineInChaos?.itemVolume ?? 0,
+    },
+  };
 
   const appendAnchorSpk = (
     prevArr: Array<number | null> | undefined,
@@ -344,24 +442,11 @@ export function buildLatestPayload(
     const name = meta?.name ?? id;
     const slug = slugMap[id] ?? id.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const cat = CATEGORY_TO_CODE[classifyCategory(id, meta?.itemClass)];
-    if (it) {
+    const isOrb = ANCHOR_SET.has(id);
+
+    if (isOrb && it) {
       const p24 = prev24?.items[id];
       const c24 = pctChange(it.priceInExalted, p24?.priceInExalted);
-      if (!ANCHOR_SET.has(id)) {
-        if (it.trust === "solid") solid++;
-        else thin++;
-        if (it.isUnusual) unusual++;
-        if (
-          it.trust === "solid" &&
-          !it.isUnusual &&
-          p24?.trust === "solid" &&
-          !p24.isUnusual &&
-          c24 !== null &&
-          it.priceInExalted !== null
-        ) {
-          movers.push({ id, c24, pEx: roundSig(it.priceInExalted, 5)! });
-        }
-      }
       const row: CompactItemLatest = {
         id,
         s: slug,
@@ -379,21 +464,125 @@ export function buildLatestPayload(
       if (it.isUnusual) row.un = 1;
       if (it.anchorChanged) row.sh = 1;
       items.push(row);
-    } else if (gap) {
-      if (!ANCHOR_SET.has(id)) gapCount++;
+      continue;
+    }
+
+    const mainAnchor = it ? it.sourceAnchor : gap!.selectedAnchor;
+    const mainKey = anchorCode(mainAnchor);
+    const dm = latest.directMaskByItem?.[id] ?? 0;
+    const itemMarkets = latest.marketsByItem?.[id] ?? {};
+    const prevMarkets = prev24?.marketsByItem?.[id] ?? {};
+    const lastKnownM = latest.lastKnownByItemMarket?.[id] ?? {};
+
+    const m: Array<LatestMarketTuple | null> = MARKET_KEYS.map((mk) => {
+      const pm = itemMarkets[mk];
+      if (pm) {
+        const prevPm = prevMarkets[mk];
+        const mc24 =
+          !pm.isUnusual && prevPm && !prevPm.isUnusual
+            ? roundPct((pm.price / prevPm.price - 1) * 100)
+            : null;
+        const trustCode: 1 | 2 = pm.trust === "solid" ? 2 : 1;
+        const vol = roundVol(pm.volumeInDivine ?? 0);
+        return pm.isUnusual
+          ? [roundSig(pm.price, 5), mc24, vol, trustCode, 1]
+          : [roundSig(pm.price, 5), mc24, vol, trustCode];
+      }
+      const lk = lastKnownM[mk];
+      if (lk) {
+        return [roundSig(lk.price, 5), null, 0, 0, 0, lk.ageHours];
+      }
+      return null;
+    });
+    while (m.length > 0 && m[m.length - 1] === null) m.pop();
+
+    const mainTuple = m[MARKET_INDEX[mainKey]] ?? null;
+    const mainC24Direct = mainTuple && mainTuple[3] !== 0 ? mainTuple[1] : null;
+    const mainC24Ex = convertChange(mainC24Direct, mainKey, "ex", anchorQuotes);
+
+    const stub = {
+      id,
+      pEx: null,
+      pDiv: null,
+      pC: null,
+      c24: mainC24Ex !== null ? roundPct(mainC24Ex) : null,
+      anc: mainKey,
+      dm,
+      m,
+    };
+    const vEx = marketView(stub, "ex", anchorQuotes);
+    const vDiv = marketView(stub, "div", anchorQuotes);
+    const vC = marketView(stub, "chaos", anchorQuotes);
+
+    const pEx = roundSig(
+      vEx.price ?? it?.priceInExalted ?? gap?.lastKnown?.priceInExalted ?? null,
+      5,
+    );
+    const pDiv = roundSig(
+      vDiv.price ?? it?.priceInDivine ?? gap?.lastKnown?.priceInDivine ?? null,
+      5,
+    );
+    const pC = roundSig(
+      vC.price ?? it?.priceInChaos ?? gap?.lastKnown?.priceInChaos ?? null,
+      5,
+    );
+
+    if (it) {
+      if (it.trust === "solid") solid++;
+      else thin++;
+      if (it.isUnusual) unusual++;
+
       const row: CompactItemLatest = {
         id,
         s: slug,
         n: name,
         cat,
-        pEx: roundSig(gap.lastKnown?.priceInExalted ?? null, 5),
-        pDiv: roundSig(gap.lastKnown?.priceInDivine ?? null, 5),
-        pC: roundSig(gap.lastKnown?.priceInChaos ?? null, 5),
+        pEx,
+        pDiv,
+        pC,
+        c24: mainC24Ex !== null ? roundPct(mainC24Ex) : null,
+        vDiv: roundVol(it.volumeInDivine ?? 0),
+        u: it.itemVolume,
+        anc: mainKey,
+        t: it.trust === "solid" ? "s" : "t",
+        dm,
+        m,
+      };
+      if (it.isUnusual) row.un = 1;
+      if (it.anchorChanged) row.sh = 1;
+      items.push(row);
+
+      // Movers use the exact same displayed market and unit shown on the start page.
+      const homeUnit = (pDiv ?? 0) >= 1 ? "div" : "ex";
+      const mv = marketView(row, homeUnit, anchorQuotes);
+      const prevHome = prevMarkets[mv.source];
+      if (
+        mv.trust === "s" &&
+        !mv.unusual &&
+        prevHome?.trust === "solid" &&
+        !prevHome.isUnusual &&
+        mv.c24 !== null &&
+        pEx !== null
+      ) {
+        movers.push({ id, c24: roundPct(mv.c24)!, pEx });
+      }
+    } else if (gap) {
+      gapCount++;
+      const row: CompactItemLatest = {
+        id,
+        s: slug,
+        n: name,
+        cat,
+        pEx,
+        pDiv,
+        pC,
         c24: null,
         vDiv: 0,
         u: 0,
-        anc: anchorCode(gap.selectedAnchor),
+        anc: mainKey,
         t: "g",
+        dm,
+        m,
       };
       if (gap.anchorChanged) row.sh = 1;
       if (gap.lastKnown) row.age = gap.lastKnown.ageHours;
@@ -406,9 +595,7 @@ export function buildLatestPayload(
     league: latest.league,
     anchors: {
       divEx: {
-        p: roundSig(anchorDivEx, 5),
-        c24: pctChange(anchorDivEx, prev24?.anchors.divineInExalted?.priceInAnchor),
-        vDiv: latest.anchors.divineInExalted?.itemVolume ?? 0,
+        ...anchorQuotes.divEx,
         spk: appendAnchorSpk(
           prevLatest?.anchors.divEx.spk,
           prevLatest?.hourId,
@@ -417,9 +604,7 @@ export function buildLatestPayload(
         ),
       },
       chaosEx: {
-        p: roundSig(anchorChaosEx, 5),
-        c24: pctChange(anchorChaosEx, prev24?.anchors.chaosInExalted?.priceInAnchor),
-        vDiv: Number((latest.anchors.chaosInExalted?.volumeInDivine ?? 0).toFixed(0)),
+        ...anchorQuotes.chaosEx,
         spk: appendAnchorSpk(
           prevLatest?.anchors.chaosEx.spk,
           prevLatest?.hourId,
@@ -428,9 +613,7 @@ export function buildLatestPayload(
         ),
       },
       divC: {
-        p: roundSig(anchorDivC, 5),
-        c24: pctChange(anchorDivC, prev24?.anchors.divineInChaos?.priceInAnchor),
-        vDiv: latest.anchors.divineInChaos?.itemVolume ?? 0,
+        ...anchorQuotes.divC,
         spk: appendAnchorSpk(
           prevLatest?.anchors.divC.spk,
           prevLatest?.hourId,

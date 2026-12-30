@@ -1,6 +1,6 @@
 import type { Firestore } from "firebase-admin/firestore";
 import { priceListId, priceListText } from "../shared/price-list.ts";
-import { computeLeagueSeries, getTrustThresholds } from "../shared/pricing.ts";
+import { computeLeagueSeriesWithSeed, getTrustThresholds } from "../shared/pricing.ts";
 import {
   ANCHOR_IDS,
   ANCHOR_LIST,
@@ -8,6 +8,7 @@ import {
   type AnchorId,
   type HourLeagueSnapshot,
   type RawMarketRecord,
+  type SeriesSeed,
 } from "../shared/types.ts";
 import {
   ALL_CATEGORIES,
@@ -38,8 +39,8 @@ import {
 
 const ANCHOR_ID_SET = new Set<string>(ANCHOR_LIST);
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
-const STATE_RETENTION_HOURS = 48;
-const WINDOW_HOURS = 48;
+const STATE_RETENTION_HOURS = 192; // 8 UTC days so trailing 168h is always complete
+const WINDOW_HOURS = 168;
 const BATCH_LIMIT = 400;
 const GAP_SKIP_AFTER_SECONDS = 6 * 3600;
 const GAP_RETRY_INTERVAL_MS = 24 * 3600 * 1000;
@@ -79,6 +80,113 @@ export async function commitOps(
 
 // Compact state record: [baseId, quoteCode(0=d,1=c,2=e), baseVol, quoteVol, minRatio|null, maxRatio|null]
 export type CompactStateTuple = [string, 0 | 1 | 2, number, number, number | null, number | null];
+
+// Interned daily state payload: one doc per (league, UTC day) cuts collector reads drastically.
+export type DailyStateEntry = [number, 0 | 1 | 2, number, number, number | null, number | null];
+export interface DailyStatePayload {
+  dayUtc: string;
+  ids: string[];
+  hours: Array<[number, DailyStateEntry[]]>;
+}
+
+export interface StateMetaEntry {
+  hourId: number;
+  seed: SeriesSeed;
+}
+export interface StateMetaPayload {
+  curr: StateMetaEntry | null;
+  prev: StateMetaEntry | null;
+}
+
+export function dayEndHourId(dayUtc: string): number {
+  return Math.floor(Date.parse(`${dayUtc}T23:00:00Z`) / 1000);
+}
+
+export function upsertDailyStateHour(
+  existing: DailyStatePayload | null,
+  dayUtc: string,
+  hourId: number,
+  tuples: readonly CompactStateTuple[],
+): DailyStatePayload {
+  const ids = existing ? [...existing.ids] : [];
+  const idxById = new Map<string, number>();
+  ids.forEach((id, i) => idxById.set(id, i));
+
+  const entries: DailyStateEntry[] = tuples.map(([baseId, qCode, bv, qv, minR, maxR]) => {
+    let idx = idxById.get(baseId);
+    if (idx === undefined) {
+      idx = ids.length;
+      ids.push(baseId);
+      idxById.set(baseId, idx);
+    }
+    return [idx, qCode, bv, qv, minR, maxR];
+  });
+
+  const hours = existing ? existing.hours.filter(([h]) => h !== hourId) : [];
+  hours.push([hourId, entries]);
+  hours.sort((a, b) => a[0] - b[0]);
+  return { dayUtc, ids, hours };
+}
+
+export function decodeDailyStateHours(
+  league: string,
+  payload: DailyStatePayload,
+): Array<{ hourId: number; markets: RawMarketRecord[] }> {
+  return payload.hours.map(([hourId, entries]) => {
+    const tuples: CompactStateTuple[] = [];
+    for (const [idx, qCode, bv, qv, minR, maxR] of entries) {
+      const baseId = payload.ids[idx];
+      if (!baseId) continue;
+      tuples.push([baseId, qCode, bv, qv, minR, maxR]);
+    }
+    return { hourId, markets: decodeStateMarkets(league, tuples) };
+  });
+}
+
+export function buildDailyStatePayload(
+  dayUtc: string,
+  dayHours: ReadonlyArray<{ hourId: number; markets: readonly RawMarketRecord[] }>,
+): DailyStatePayload {
+  let doc: DailyStatePayload | null = null;
+  for (const h of dayHours) {
+    doc = upsertDailyStateHour(doc, dayUtc, h.hourId, encodeStateMarkets(h.markets));
+  }
+  return doc ?? { dayUtc, ids: [], hours: [] };
+}
+
+function recentDayKeys(hourId: number, daysBack = 8): string[] {
+  const keys = new Set<string>();
+  for (let d = daysBack - 1; d >= 0; d--) {
+    keys.add(utcDay(hourId - d * 24 * 3600));
+  }
+  return [...keys].sort();
+}
+
+function pickSeedBefore(meta: StateMetaPayload | null, hourId: number): SeriesSeed | undefined {
+  if (!meta) return undefined;
+  if (meta.curr && meta.curr.hourId < hourId) return meta.curr.seed;
+  if (meta.prev && meta.prev.hourId < hourId) return meta.prev.seed;
+  return undefined;
+}
+
+function nextStateMeta(
+  meta: StateMetaPayload | null,
+  hourId: number,
+  seed: SeriesSeed,
+): StateMetaPayload {
+  const entry: StateMetaEntry = { hourId, seed };
+  if (!meta || !meta.curr) {
+    return { curr: entry, prev: null };
+  }
+  if (hourId === meta.curr.hourId) {
+    // Re-running the same hour preserves `prev` for idempotency.
+    return { curr: entry, prev: meta.prev };
+  }
+  if (hourId > meta.curr.hourId) {
+    return { curr: entry, prev: meta.curr };
+  }
+  return meta;
+}
 
 function anchorFromNum(code: 0 | 1 | 2): AnchorId {
   return code === 0 ? ANCHOR_IDS.DIVINE : code === 1 ? ANCHOR_IDS.CHAOS : ANCHOR_IDS.EXALTED;
@@ -277,24 +385,62 @@ async function loadPriorStateHours(
   beforeHourId: number,
   count: number,
   io?: IoCounter,
-): Promise<Array<{ hourId: number; markets: RawMarketRecord[] }>> {
+): Promise<{
+  hours: Array<{ hourId: number; markets: RawMarketRecord[] }>;
+  dailyDocs: Map<string, DailyStatePayload>;
+  stateMeta: StateMetaPayload | null;
+}> {
   const slug = leagueSlug(league);
-  const refs = [];
-  for (let i = count; i >= 1; i--) {
-    refs.push(db.doc(`state_hours/${slug}_${beforeHourId - i * 3600}`));
-  }
-  if (refs.length === 0) return [];
-  const snaps = await db.getAll(...refs);
+  const days = recentDayKeys(beforeHourId, 8);
+  const dayRefs = days.map((d) => db.doc(`state_hours/${slug}_day_${d}`));
+  const metaRef = db.doc(`state_hours/${slug}_meta`);
+  const snaps = await db.getAll(...dayRefs, metaRef);
   if (io) io.reads += snaps.length;
-  const out: Array<{ hourId: number; markets: RawMarketRecord[] }> = [];
-  for (const snap of snaps) {
+
+  const dailyDocs = new Map<string, DailyStatePayload>();
+  const hours: Array<{ hourId: number; markets: RawMarketRecord[] }> = [];
+  const minHour = beforeHourId - count * 3600;
+
+  for (let i = 0; i < days.length; i++) {
+    const snap = snaps[i]!;
     if (!snap.exists) continue;
-    const d = snap.data() as Record<string, unknown>;
-    const tuples = decodeDocPayload<CompactStateTuple[]>(d);
-    if (!tuples) continue;
-    out.push({ hourId: d["hourId"] as number, markets: decodeStateMarkets(league, tuples) });
+    const payload = decodeDocPayload<DailyStatePayload>(snap.data() as Record<string, unknown>);
+    if (!payload) continue;
+    dailyDocs.set(days[i]!, payload);
+    for (const row of decodeDailyStateHours(league, payload)) {
+      if (row.hourId >= minHour && row.hourId < beforeHourId) {
+        hours.push(row);
+      }
+    }
   }
-  return out;
+
+  const metaSnap = snaps[days.length]!;
+  const stateMeta = metaSnap.exists
+    ? decodeDocPayload<StateMetaPayload>(metaSnap.data() as Record<string, unknown>)
+    : null;
+
+  // Fallback for migration before daily state docs exist: read legacy hourly docs (up to 47h).
+  if (dailyDocs.size === 0) {
+    const legacyCount = Math.min(count, 47);
+    const refs = [];
+    for (let i = legacyCount; i >= 1; i--) {
+      refs.push(db.doc(`state_hours/${slug}_${beforeHourId - i * 3600}`));
+    }
+    if (refs.length > 0) {
+      const legacySnaps = await db.getAll(...refs);
+      if (io) io.reads += legacySnaps.length;
+      for (const snap of legacySnaps) {
+        if (!snap.exists) continue;
+        const d = snap.data() as Record<string, unknown>;
+        const tuples = decodeDocPayload<CompactStateTuple[]>(d);
+        if (!tuples) continue;
+        hours.push({ hourId: d["hourId"] as number, markets: decodeStateMarkets(league, tuples) });
+      }
+    }
+  }
+
+  hours.sort((a, b) => a.hourId - b.hourId);
+  return { hours, dailyDocs, stateMeta };
 }
 
 function computeDailyTupleFromHours(
@@ -457,6 +603,8 @@ export interface ProcessHourOptions {
   io?: IoCounter;
   // Optional in-run cache of recent state_hours to keep catch-up reads minimal.
   stateCache?: Map<string, Array<{ hourId: number; markets: RawMarketRecord[] }>>;
+  dailyStateCache?: Map<string, DailyStatePayload>;
+  stateMetaCache?: Map<string, StateMetaPayload>;
   latestCache?: Map<string, LatestDocPayload>;
   todayCache?: Map<string, TodayCategoryPayload>;
 }
@@ -556,20 +704,42 @@ export async function processValidatedHour(
 
     leaguesWritten.push(league);
 
-    // Load trailing 47 prior hours (use in-run cache when catching up multiple hours).
+    // Load trailing 167 prior hours + state seed (use in-run cache when catching up multiple hours).
     let prior = opts.stateCache?.get(league);
+    let stateMeta = opts.stateMetaCache?.get(league) ?? null;
     if (!prior) {
-      prior = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
+      const loaded = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
+      prior = loaded.hours;
+      stateMeta = loaded.stateMeta;
+      if (opts.dailyStateCache) {
+        for (const [d, doc] of loaded.dailyDocs) {
+          opts.dailyStateCache.set(`${lSlug}_${d}`, doc);
+        }
+      }
+      if (opts.stateMetaCache && stateMeta) {
+        opts.stateMetaCache.set(league, stateMeta);
+      }
     } else {
       prior = prior.filter((p) => p.hourId < hourId && p.hourId >= hourId - (WINDOW_HOURS - 1) * 3600);
     }
+
     const fullWindow = [...prior, { hourId, markets: leagueMarkets }];
-    const series = computeLeagueSeries(fullWindow, league, getTrustThresholds(league));
+    const seed = pickSeedBefore(stateMeta, hourId);
+    const { snapshots: series, state: endSeed } = computeLeagueSeriesWithSeed(
+      fullWindow,
+      league,
+      getTrustThresholds(league),
+      seed,
+      seed ? { evaluateFromHourId: hourId } : undefined,
+    );
     const latestSnap: HourLeagueSnapshot = series[series.length - 1]!;
     opts.stateCache?.set(
       league,
       fullWindow.slice(-(WINDOW_HOURS - 1)),
     );
+
+    const updatedMeta = nextStateMeta(stateMeta, hourId, endSeed);
+    opts.stateMetaCache?.set(league, updatedMeta);
 
     // Load previous latest doc to retain 48h anchor sparklines with 1 read.
     let prevLatest: LatestDocPayload | null = opts.latestCache?.get(league) ?? null;
@@ -581,15 +751,35 @@ export async function processValidatedHour(
       }
     }
 
-    // 1. State hour doc (compact tuples, gzip Bytes).
+    // 1. Daily state doc + rolling seed meta (compact interned tuples, gzip Bytes).
     const compactState = encodeStateMarkets(leagueMarkets);
+    const dayKey = `${lSlug}_${day}`;
+    let dayState: DailyStatePayload | null = opts.dailyStateCache?.get(dayKey) ?? null;
+    if (!dayState) {
+      const daySnap = await db.doc(`state_hours/${lSlug}_day_${day}`).get();
+      if (io) io.reads += 1;
+      if (daySnap.exists) {
+        dayState = decodeDocPayload<DailyStatePayload>(daySnap.data() as Record<string, unknown>);
+      }
+    }
+    const nextDayState = upsertDailyStateHour(dayState, day, hourId, compactState);
+    opts.dailyStateCache?.set(dayKey, nextDayState);
     ops.push({
-      refPath: `state_hours/${lSlug}_${hourId}`,
+      refPath: `state_hours/${lSlug}_day_${day}`,
       data: {
-        hourId,
+        dayUtc: day,
+        hourId: dayEndHourId(day),
         league,
         updatedAtMs: nowMs,
-        payloadGz: encodeGz(compactState),
+        payloadGz: encodeGz(nextDayState),
+      },
+    });
+    ops.push({
+      refPath: `state_hours/${lSlug}_meta`,
+      data: {
+        league,
+        updatedAtMs: nowMs,
+        payloadGz: encodeGz(updatedMeta),
       },
     });
 
@@ -744,17 +934,27 @@ async function backfillSingleGapHour(
     const leagueMarkets = keepDirectMarketsOnly(filterLeagueMarkets(check.data.markets, league));
     if (leagueMarkets.length === 0) continue;
 
-    const prior = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
-    const series = computeLeagueSeries([...prior, { hourId, markets: leagueMarkets }], league, getTrustThresholds(league));
+    const loaded = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
+    const seed = pickSeedBefore(loaded.stateMeta, hourId);
+    const { snapshots: series } = computeLeagueSeriesWithSeed(
+      [...loaded.hours, { hourId, markets: leagueMarkets }],
+      league,
+      getTrustThresholds(league),
+      seed,
+      seed ? { evaluateFromHourId: hourId } : undefined,
+    );
     const snap = series[series.length - 1]!;
 
+    const existingDay = loaded.dailyDocs.get(day) ?? null;
+    const nextDay = upsertDailyStateHour(existingDay, day, hourId, encodeStateMarkets(leagueMarkets));
     ops.push({
-      refPath: `state_hours/${lSlug}_${hourId}`,
+      refPath: `state_hours/${lSlug}_day_${day}`,
       data: {
-        hourId,
+        dayUtc: day,
+        hourId: dayEndHourId(day),
         league,
         updatedAtMs: nowMs,
-        payloadGz: encodeGz(encodeStateMarkets(leagueMarkets)),
+        payloadGz: encodeGz(nextDay),
       },
     });
 
@@ -932,6 +1132,8 @@ export async function runCatchUp(
   const maxPossibleHour = Math.floor(nowMs / 1000 / 3600) * 3600;
 
   const stateCache = new Map<string, Array<{ hourId: number; markets: RawMarketRecord[] }>>();
+  const dailyStateCache = new Map<string, DailyStatePayload>();
+  const stateMetaCache = new Map<string, StateMetaPayload>();
   const latestCache = new Map<string, LatestDocPayload>();
   const todayCache = new Map<string, TodayCategoryPayload>();
 
@@ -1060,6 +1262,8 @@ export async function runCatchUp(
         pruneState: true,
         io,
         stateCache,
+        dailyStateCache,
+        stateMetaCache,
         latestCache,
         todayCache,
       });

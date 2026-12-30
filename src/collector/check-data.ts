@@ -17,6 +17,26 @@ export interface IntegrityReport {
   readsUsed: number;
 }
 
+function checkExtendedTuple(
+  loc: string,
+  tuple: readonly (number | null)[],
+  zeroOrNegativePrices: string[],
+): void {
+  if (tuple[0] !== null && tuple[0] !== undefined && tuple[0] <= 0) {
+    zeroOrNegativePrices.push(`${loc} pEx=${tuple[0]}`);
+  }
+  for (let i = 6; i < tuple.length; i += 2) {
+    const p = tuple[i];
+    const v = tuple[i + 1];
+    if (p !== null && p !== undefined && p <= 0) {
+      zeroOrNegativePrices.push(`${loc} ext[${i}]=${p}`);
+    }
+    if (v !== null && v !== undefined && v < 0) {
+      zeroOrNegativePrices.push(`${loc} vol[${i + 1}]=${v}`);
+    }
+  }
+}
+
 export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
   const duplicateHours: string[] = [];
   const missingHoursUnnoted: string[] = [];
@@ -68,9 +88,7 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
         if (seen.has(h)) duplicateHours.push(`today/${doc.id} ${itemId} h=${hKey}`);
         seen.add(h);
         seenHoursAll.add(h);
-        if (tuple[0] !== null && tuple[0] <= 0) {
-          zeroOrNegativePrices.push(`today/${doc.id} ${itemId} h=${hKey} pEx=${tuple[0]}`);
-        }
+        checkExtendedTuple(`today/${doc.id} ${itemId} h=${hKey}`, tuple, zeroOrNegativePrices);
       }
     }
   }
@@ -87,9 +105,7 @@ export async function checkStoredData(db: Firestore): Promise<IntegrityReport> {
       if (seen.has(h)) duplicateHours.push(`history/${doc.id} h=${hKey}`);
       seen.add(h);
       seenHoursAll.add(h);
-      if (tuple[0] !== null && tuple[0] <= 0) {
-        zeroOrNegativePrices.push(`history/${doc.id} h=${hKey} pEx=${tuple[0]}`);
-      }
+      checkExtendedTuple(`history/${doc.id} h=${hKey}`, tuple, zeroOrNegativePrices);
     }
   }
 

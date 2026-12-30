@@ -281,7 +281,7 @@ export function marketView(item: PricedItem, unit: Unit, anchors: AnchorQuotes):
   const source: Anchor = isDirect ? wantedKey : item.anc;
   const converted = KEY_TO_UNIT[source] !== unit;
   const quote = directMarkets[KEY_TO_UNIT[source]];
-  const label = converted ? `Paid with ${MARKET_NAMES[source]}, shown in ${MARKET_NAMES[unit]}` : null;
+  const label = converted ? `Paid with ${MARKET_NAMES[source]}, shown in ${MARKET_NAMES[wantedKey]}` : null;
 
   if (!quote) {
     return {
@@ -345,7 +345,7 @@ export function resolveChartMarket(
   return {
     source,
     converted,
-    label: converted ? `Paid with ${MARKET_NAMES[source]}, shown in ${MARKET_NAMES[unit]}` : null,
+    label: converted ? `Paid with ${MARKET_NAMES[source]}, shown in ${MARKET_NAMES[wantedKey]}` : null,
   };
 }
 
