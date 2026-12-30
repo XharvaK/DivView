@@ -114,7 +114,7 @@ export function buildGapLine(item: PricedItem, anchors: AnchorQuotes): GapLine |
     const isHighest = !samePrice && i === eligible.length - 1;
     const inverted = e.price < 1;
     const shownPrice = inverted ? 1 / e.price : e.price;
-    const caption = samePrice ? "same price" : isLowest ? "lowest" : `+${pct}%`;
+    const caption = samePrice ? "same price" : isLowest || pct === 0 ? "lowest" : `+${pct}%`;
     return {
       unit: e.unit,
       price: e.price,

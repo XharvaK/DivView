@@ -243,6 +243,9 @@ function fmtRem(n: number): string {
 function renderGapLine(): void {
   const box = document.getElementById("gap-line");
   if (!box) return;
+  const focused = (document.activeElement as HTMLElement | null)
+    ?.closest<HTMLElement>("[data-gap-unit]")
+    ?.dataset["gapUnit"];
   const line = item && latest ? buildGapLine(item, latest.anchors) : null;
   if (!line || !item) {
     if (box.innerHTML !== "") box.innerHTML = "";
@@ -260,7 +263,10 @@ function renderGapLine(): void {
     })
     .join("");
   const html = `<div class="gap-line" style="--w:${fmtRem(line.widthRem)};--w-sm:${fmtRem(line.widthNarrowRem)}">${buttons}</div>`;
-  if (box.innerHTML !== html) box.innerHTML = html;
+  if (box.innerHTML !== html) {
+    box.innerHTML = html;
+    if (focused) box.querySelector<HTMLElement>(`[data-gap-unit="${focused}"]`)?.focus({ preventScroll: true });
+  }
 }
 
 // ------------------------------------------------------------------ controls

@@ -345,6 +345,10 @@ test("turned-around price and accessible labels match prompt phrasing", () => {
   const mz = buildGapLine(midZero, ANCHORS)!;
   assert.equal(mz.orbs[1]!.pct, 0);
   assert.equal(mz.orbs[1]!.isLowest, false);
+  assert.equal(mz.orbs[1]!.isHighest, false);
+  assert.equal(mz.orbs[1]!.caption, "lowest");
+  assert.equal(mz.orbs[2]!.isHighest, true);
+  assert.equal(mz.orbs[2]!.caption, "+5%");
   assert.equal(
     gapOrbLabel(mz.orbs[1]!, "Test Item", "Chaos Orb", "13.8"),
     "1 Test Item costs 13.8 Chaos Orb. Same as the lowest price.",
