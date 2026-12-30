@@ -3,7 +3,7 @@ import { BEST_TIME_HOURS, WINDOW_HOURS, bestTime, isInWindow } from "../shared/b
 import { buildCandles, type HourPoint, type Interval } from "../shared/candles.ts";
 import { pickSide, type Pair, type Side } from "../shared/pair.ts";
 import { SITE_URL, canonicalPath, homePath, pageTitle, pairPath, parseItemRoute } from "../shared/routes.ts";
-import { invertChange, marketView, type DirectMarketQuote } from "../shared/units.ts";
+import { invertChange, marketView } from "../shared/units.ts";
 import { mountBrowse } from "./browse.ts";
 import { CandleChart } from "./chart.ts";
 import { favourites, starHtml, watchStars } from "./favourites.ts";
@@ -59,8 +59,6 @@ let loadingOlder = false;
 let chart: CandleChart | null = null;
 /** Hourly prices the best time to trade is worked out from. */
 let habits: HourPoint[] | null = null;
-/** Direct quotes for all three markets (Exalted, Chaos, Divine) of the item currently on screen. */
-let currentMarkets: Record<UnitKey, DirectMarketQuote | null> = { ex: null, div: null, chaos: null };
 
 function readUrl(): void {
   const r = parseItemRoute(location.pathname, location.search);
@@ -145,7 +143,6 @@ function renderStats(extra: { vol?: string; d7?: string } = {}): void {
   const box = document.getElementById("stats");
   if (!box || !item || !latest) return;
   const view = marketView(item, activeUnit(item), latest.anchors);
-  currentMarkets = view.directMarkets;
   const stats: Array<{ label: string; html: string; vol?: boolean }> = [];
   if (extra.vol) stats.push({ label: "VOL", html: extra.vol, vol: true });
   const c = view.trust === "g" ? null : view.c24;
@@ -162,7 +159,6 @@ function renderStats(extra: { vol?: string; d7?: string } = {}): void {
 /** Greys the price out when it comes from few or no trades. */
 function markTrust(): void {
   const view = marketView(item!, activeUnit(item!), latest!.anchors);
-  currentMarkets = view.directMarkets;
   const box = document.querySelector("#pair .rate-now");
   box?.classList.toggle("is-none", view.trust === "g");
   box?.classList.toggle("is-few", view.trust === "t");
@@ -389,8 +385,7 @@ function header(): void {
       latest = null;
       browse.close();
       if (!invalidPath) syncUrl();
-      void currentMarkets;
-void init();
+      void init();
     },
   });
 }
@@ -538,8 +533,7 @@ addEventListener("popstate", () => {
   if (latest && league === before) return showItem();
   latest = null;
   item = null;
-  void currentMarkets;
-void init();
+  void init();
 });
 
 document.addEventListener("click", (e) => {
@@ -548,8 +542,7 @@ document.addEventListener("click", (e) => {
   if (tool) return onTool(tool);
   const side = el.closest<HTMLElement>("[data-side]")?.dataset["side"];
   if (side) return browse.toggle(side as Side);
-  if (el.id === "retry") void currentMarkets;
-void init();
+  if (el.id === "retry") void init();
   if (el.id === "chart-retry") void drawChart();
 });
 
@@ -565,5 +558,4 @@ keepFresh({
   retry: () => void init(),
 });
 
-void currentMarkets;
 void init();
