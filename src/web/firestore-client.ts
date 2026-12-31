@@ -1,4 +1,4 @@
-import { latestValidUntilSec } from "../shared/freshness.ts";
+import { latestValidUntilSec, type LatestCheck } from "../shared/freshness.ts";
 import { FLAG_MULTI_MARKET, isOrbId } from "../shared/units.ts";
 import {
   LEAGUE_CONFIG,
@@ -86,10 +86,10 @@ function writeCache<T>(docPath: string, tag: string, data: T): void {
 /** A request the computer slept through may never be answered. Give up, so that the next one can start. */
 const TIMEOUT_MS = 30_000;
 
-async function fetchPayload<T>(docPath: string): Promise<T | null> {
+async function fetchPayload<T>(docPath: string, timeoutMs = TIMEOUT_MS): Promise<T | null> {
   // Without "no-store", a tab that the browser brings back after a restart gets the answer from the
   // browser's own cache, however old it is. The copies in localStorage know how long they are valid.
-  const res = await fetch(docUrl(docPath), { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const res = await fetch(docUrl(docPath), { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
   if (res.status === 404) return null;
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} loading ${docPath}`);
@@ -119,17 +119,45 @@ async function fetchTagged<T>(docPath: string, tag: string): Promise<T | null> {
   return data;
 }
 
-export async function fetchLatest(league: LeagueKey, bypassCache = false): Promise<LatestDocPayload> {
+const answeredSec: Record<LeagueKey, number> = { sc: 0, hc: 0 };
+let failures = 0;
+let failedAtMs = 0;
+
+/** How asking for the newest prices has gone, for the note in the header and for the next try. */
+export function latestCheck(league: LeagueKey): LatestCheck {
+  return { answeredSec: answeredSec[league], failures };
+}
+
+/** Failed requests in a row, in any league, and when the last one failed. */
+export function failedRequests(): { count: number; lastMs: number } {
+  return { count: failures, lastMs: failedAtMs };
+}
+
+export async function fetchLatest(
+  league: LeagueKey,
+  bypassCache = false,
+  timeoutMs = TIMEOUT_MS,
+): Promise<LatestDocPayload> {
   const path = `latest/${LEAGUE_CONFIG[league].slug}`;
   const nowSec = Date.now() / 1000;
   if (!bypassCache) {
     const hit = readCache<LatestDocPayload>(path);
-    if (hit && nowSec < latestValidUntilSec(hit.data.hourId, Number(hit.tag))) return hit.data;
+    if (hit && nowSec < latestValidUntilSec(hit.data.hourId, Number(hit.tag))) {
+      answeredSec[league] = Number(hit.tag);
+      return hit.data;
+    }
   }
-  const data = await fetchPayload<LatestDocPayload>(path);
-  if (!data) {
-    throw new Error("No price data yet.");
+  let data: LatestDocPayload | null;
+  try {
+    data = await fetchPayload<LatestDocPayload>(path, timeoutMs);
+    if (!data) throw new Error("No price data yet.");
+  } catch (err) {
+    failures++;
+    failedAtMs = Date.now();
+    throw err;
   }
+  failures = 0;
+  answeredSec[league] = nowSec;
   writeCache(path, String(Math.floor(nowSec)), data);
   return data;
 }

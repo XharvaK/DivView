@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLate, latestValidUntilSec, nextDueSec } from "./freshness.ts";
+import { isLate, latestValidUntilSec, nextDueSec, oldPricesNote, retryDelaySec } from "./freshness.ts";
 import { ANCHOR_IDS } from "./types.ts";
 import { betterRoute, changeIn, invertChange, fromExalted, priceIn, sortPriceInEx, type AnchorQuotes } from "./units.ts";
 
@@ -72,6 +72,26 @@ test("latest prices are reused only until newer ones can exist", () => {
   assert.equal(latestValidUntilSec(h, nextDueSec(h) + 4 * 3600), nextDueSec(h) + 4 * 3600 + 600);
   assert.equal(isLate(h, h + 3600 + 2 * 3600), false);
   assert.equal(isLate(h, h + 3600 + 4 * 3600), true);
+});
+
+test("old prices are called late only after a recent answer said so", () => {
+  const h = 1798635600; // 30 Dec 2026, 13:00-14:00 UTC
+  const now = h + 28 * 3600;
+  assert.equal(oldPricesNote(h, { answeredSec: 0, failures: 5 }, h + 3 * 3600), "none");
+  // Woke up: the last answer is from yesterday.
+  const slept = h + 2 * 3600;
+  assert.equal(oldPricesNote(h, { answeredSec: slept, failures: 0 }, now), "checking");
+  assert.equal(oldPricesNote(h, { answeredSec: slept, failures: 1 }, now), "checking");
+  assert.equal(oldPricesNote(h, { answeredSec: slept, failures: 2 }, now), "offline");
+  assert.equal(oldPricesNote(h, { answeredSec: now, failures: 0 }, now), "late");
+  // While prices are late the page asks every 10 minutes. The note must not change in between.
+  const nextAsk = latestValidUntilSec(h, now);
+  assert.equal(oldPricesNote(h, { answeredSec: now, failures: 0 }, nextAsk + 60), "late");
+  assert.equal(oldPricesNote(h, { answeredSec: now, failures: 3 }, nextAsk + 600), "offline");
+});
+
+test("failed requests are repeated within seconds, then every half minute", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 50].map(retryDelaySec), [5, 10, 20, 30, 30, 30]);
 });
 
 test("sortPriceInEx sorts Divine-denominated rows by their shown Divine price", () => {

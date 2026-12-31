@@ -1,7 +1,8 @@
 import iconMapJson from "../../data/icon-map.json";
 import { homePath, pairPath, unitFromSlug } from "../shared/routes.ts";
 import { ANCHOR_IDS } from "../shared/types.ts";
-import { isLate } from "../shared/freshness.ts";
+import { oldPricesNote } from "../shared/freshness.ts";
+import { latestCheck } from "./firestore-client.ts";
 import { LEAGUE_CONFIG, type CompactItemLatest, type LeagueKey, type UnitKey } from "./types.ts";
 
 const ICON_MAP = iconMapJson as Readonly<Record<string, string>>;
@@ -123,15 +124,18 @@ export function formatLocalTime(unixSec: number): string {
   return new Date(unixSec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
-/** Empty while prices come in as planned, otherwise since when they have not. */
-function lateNote(hourId: number, forceLate = false): string {
+/** Empty while prices come in as planned, otherwise what is known about why they do not. */
+function priceNote(league: LeagueKey, hourId: number, forceLate = false): { text: string; warn: boolean } {
   const from = forceLate ? hourId - 4 * 3600 : hourId;
   const nowSec = Date.now() / 1000;
-  if (!forceLate && !isLate(from, nowSec)) return "";
+  const state = forceLate ? "late" : oldPricesNote(from, latestCheck(league), nowSec);
+  if (state === "none") return { text: "", warn: false };
+  if (state === "checking") return { text: "checking for new prices", warn: false };
   const end = new Date((from + 3600) * 1000);
   const old = nowSec - from > 20 * 3600;
   const day = old ? `${end.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ` : "";
-  return `no new prices since ${day}${formatLocalTime(from + 3600)}`;
+  const since = `${day}${formatLocalTime(from + 3600)}`;
+  return { text: state === "late" ? `no new prices since ${since}` : `no connection, prices from ${since}`, warn: true };
 }
 
 function syncThemeColor(look: "dark" | "light"): void {
@@ -214,7 +218,10 @@ export function renderHeader(opts: HeaderOptions): void {
 
   const line = header.querySelector<HTMLElement>(".league-line")!;
   line.querySelector("b")!.textContent = LEAGUE_CONFIG[opts.league].name;
-  line.querySelector("span")!.textContent = opts.latestHourId === null ? "" : lateNote(opts.latestHourId, opts.forceLate);
+  const note = opts.latestHourId === null ? null : priceNote(opts.league, opts.latestHourId, opts.forceLate);
+  const noteEl = line.querySelector("span")!;
+  noteEl.textContent = note?.text ?? "";
+  noteEl.classList.toggle("warn", note?.warn ?? false);
 }
 
 export function renderFooter(): void {

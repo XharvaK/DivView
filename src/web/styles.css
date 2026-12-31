@@ -103,7 +103,8 @@ header { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(1
 .logo path { fill: none; stroke: var(--gold); stroke-linejoin: round; stroke-linecap: round; }
 .league-line { text-align: right; line-height: 1.28; }
 .league-line b { display: block; font-weight: 400; }
-.league-line span { color: var(--down); font-size: 0.92rem; }
+.league-line span { color: var(--soft); font-size: 0.92rem; }
+.league-line .warn { color: var(--down); }
 .jump:empty { display: none; }
 .jump { grid-column: 2; }
 

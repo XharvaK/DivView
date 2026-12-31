@@ -1,11 +1,19 @@
-import { nextDueSec } from "../shared/freshness.ts";
-import { fetchLatest } from "./firestore-client.ts";
+import { nextDueSec, retryDelaySec } from "../shared/freshness.ts";
+import { failedRequests, fetchLatest } from "./firestore-client.ts";
 import type { LatestDocPayload, LeagueKey } from "./types.ts";
+
+const TICK_MS = 30_000;
+/**
+ * The first request after a sleep may never be answered, and the page has prices to show meanwhile.
+ * Tries after that one get the normal time, for connections that are only slow.
+ */
+const FIRST_TIMEOUT_MS = 10_000;
 
 /**
  * Keeps an open page current: `onTick` every half minute for the header, `onNew` when newer prices
  * arrive. Asks the server only while the tab is visible and only once new prices can exist. A page
  * that could not load its prices tries again by itself, for example when it was open before the network.
+ * After a failed request the next try comes within seconds.
  */
 export function keepFresh(opts: {
   current: () => { league: LeagueKey; data: LatestDocPayload } | null;
@@ -16,8 +24,10 @@ export function keepFresh(opts: {
   retry: () => void;
 }): void {
   let busy = false;
+  let checkedMs = Date.now();
   const check = async (): Promise<void> => {
     if (document.hidden) return;
+    checkedMs = Date.now();
     opts.onTick();
     if (opts.failed()) {
       opts.retry();
@@ -27,16 +37,23 @@ export function keepFresh(opts: {
     if (!cur || busy || Date.now() / 1000 < nextDueSec(cur.data.hourId)) return;
     busy = true;
     try {
-      const next = await fetchLatest(cur.league);
+      const first = failedRequests().count === 0;
+      const next = await fetchLatest(cur.league, false, first ? FIRST_TIMEOUT_MS : undefined);
       const still = opts.current();
       if (still && still.league === cur.league && next.hourId > still.data.hourId) opts.onNew(next);
+      else opts.onTick();
     } catch {
-      // Offline or a server hiccup: keep showing what is there and try again on the next tick.
+      // Offline or a server hiccup: keep showing what is there and try again shortly.
+      opts.onTick();
     } finally {
       busy = false;
     }
   };
-  window.setInterval(() => void check(), 30_000);
+  window.setInterval(() => {
+    const { count, lastMs } = failedRequests();
+    const wait = count > 0 ? retryDelaySec(count) * 1000 : TICK_MS;
+    if (Date.now() - Math.max(checkedMs, lastMs) >= wait) void check();
+  }, 1000);
   // Waking up, coming back to the tab or the window, and getting the network back do not wait for a tick.
   document.addEventListener("visibilitychange", () => void check());
   for (const type of ["pageshow", "focus", "online"]) window.addEventListener(type, () => void check());
