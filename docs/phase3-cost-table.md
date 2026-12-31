@@ -49,17 +49,20 @@ Updated **2026-12-30** for the multi-market `FLAT_5SIG` format + daily `state_ho
 | **48-hour catch-up (2 UTC rollovers)** | **6,206** | **5,599** | 0 | **31.0%** writes / **11.2%** reads |
 | **Full-league single-pass backfill (447 h, emulator)** | **2,761** | **0** | 0 | **13.8%** writes / **0%** reads |
 
-- **Collector Firestore egress (Admin SDK reads of raw `payloadGz` bytes, 720 runs/month):**
-  - Per hourly run: 8 daily `state_hours` docs + 1 meta seed for SC (`8 × 351.5 KB + 31.1 KB ≈ 2.84 MB`, ~`2.67 MB` avg with partial current day) + HC (`8 × 66.5 KB + 21.5 KB ≈ 0.55 MB`, ~`0.52 MB` avg) = **`~3.19–3.39 MB/run` ≈ `2.2–2.3 GiB/month`** just for `state_hours`.
-  - Plus `today` (12h avg `~172 KB` SC + `~53 KB` HC), `latest` (`~76 KB`), and 1 daily UTC rollover (`history` + `daily` read for ~1,354 items ≈ `~9–11 MB/day` ≈ `0.27–0.32 GiB/month`) -> **`~0.4 GiB/month`** overhead.
-  - **Total collector egress ≈ `~2.6 GiB/month`** (`~89 MB/day`), leaving **`~7.4 GiB/month` (`~252 MiB/day` ≈ `~264 MB/day`)** for visitors under the 10 GiB/month free tier.
+- **Collector Firestore egress (measured Admin SDK `bytesRead` per run, 8-day real GGG window `2026-12-23..2026-12-30`, SC + HC, 720 runs/month):**
+  - **Before (no cache):** **`3,389,716 B` / hourly run** (`reads=40`, `writes=23`) = **`2.27 GiB/month`** (`81.4 MB/day` decimal).
+  - **After (warm `.cache/state-days/` + `updatedAtMs` field mask):** **`539,166 B` / hourly run** (`reads=40`, `hits=14`, `misses=0`, `writes=23`) = **`0.36 GiB/month`** (`12.9 MB/day` decimal).
+  - **Cold cache run (hour 10:00, no local copies):** `3,354,630 B` (`misses=14`).
+  - **Saving:** **`2,850,550 B` / hourly run (`-84.1%`)** = **`1.91 GiB/month`** freed for visitors. Masked checks replace the 7 full reads per league, so total reads stay equal (`40` vs `40` on a warm cache; `+1` read only when a cached day's `updatedAtMs` changed).
+  - **Daily rollover overhead (unchanged):** 1 daily UTC rollover (`history` + `daily` read for ~1,354 items ≈ `~9–11 MB/day` ≈ `0.27–0.32 GiB/month`).
+  - **Total collector egress:** **`~2.54–2.59 GiB/month`** before → **`~0.63–0.68 GiB/month`** (`~22–23 MB/day`) after, leaving **`~9.3 GiB/month` (`~334 MB/day` decimal)** for visitors under the 10 GiB/month free tier.
 
 *(Note: during the first 48 hours after switching from hourly `state_hours` without a backfill, `loadPriorStateHours` also reads any hours missing from daily docs out of the legacy hourly docs. Once 48h of daily docs exist or backfill completes, zero legacy reads happen.)*
 
-### Safe Ways to Reduce Collector Egress (Not Implemented Yet)
+### Safe Ways to Reduce Collector Egress
 
-1. **Cache closed `state_hours` days in GitHub Actions cache.** Seven of the eight daily `state_hours` docs are immutable closed UTC days. Caching them by `dayUtc` (falling back to Firestore on cache miss) requires zero schema changes and cuts `state_hours` egress by ~87% (`~2.2 GiB/mo` → `~0.3 GiB/mo`, freeing ~1.9 GiB/mo for visitors).
-2. **Compact closed daily state docs past 24h.** Only the trailing 24h needs raw volumes and `minR/maxR` for hourly pricing/unusual checks; older days (hours 25–168) only need `(itemIdx, market, volDiv)` for the 168h count and tie-break. Shrinking closed days removes most of the ~351 KB/day payload without any external cache (cuts collector egress to `~0.5–0.6 GiB/mo`).
+1. **Implemented (2026-12-31): Cache finished `state_hours` days in GitHub Actions cache.** Seven of the eight daily `state_hours` docs are finished UTC days. Each run verifies every cached day with a Firestore `fieldMask: ["updatedAtMs"]` read, re-fetching in full only on a miss or when `updatedAtMs` changed (for example after a daily gap retry). Cuts hourly run `bytesRead` from `3,389,716 B` to `539,166 B` (`-84.1%`, `~2.27 GiB/mo` → `~0.36 GiB/mo`).
+2. **Not implemented yet: Compact closed daily state docs past 24h.** Only the trailing 24h needs raw volumes and `minR/maxR` for hourly pricing/unusual checks; older days (hours 25–168) only need `(itemIdx, market, volDiv)` for the 168h count and tie-break. Shrinking closed days removes most of the ~351 KB/day payload without any external cache.
 
 ## Traffic Comparison: 100 / 1,000 / 10,000 Visitors / Day (REST + `DecompressionStream`)
 
@@ -69,21 +72,21 @@ Per-visit baseline (same model as before, `1.2×` cached fetches/visit): 1 start
 
 ### Pure Firestore (`latest` + `today` + `history` via REST `payloadGz`)
 
-| Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling (after ~2.6 GiB/mo collector) |
+| Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling (after ~0.66 GiB/mo collector) |
 |---|---:|---:|---:|---|
 | Reads (cached ~2.4/visit + 3,755 collector) | 3,995 | 6,155 | 27,755 | **~19,200 visitors/day** |
 | Visitor egress (`154–188 KB`/visit) | ~15–19 MB | ~154–188 MB | **~1.54–1.88 GB** | — |
-| Total egress (+ ~89 MB/day collector) | **~104–108 MB** | **~243–277 MB** | **~1.63–1.97 GB** | **~1,400–1,700 visitors/day** (`~264 MB/day` left) |
-| Monthly total egress (30d) | ~3.0–3.2 GiB | **~7.1–8.1 GiB** | **~49–59 GiB** | **10 GiB / mo** |
+| Total egress (+ ~23 MB/day collector) | **~38–42 MB** | **~177–211 MB** | **~1.56–1.90 GB** | **~1,770–2,170 visitors/day** (`~334 MB/day` left) |
+| Monthly total egress (30d) | ~1.1–1.2 GiB | **~5.2–6.2 GiB** | **~46–56 GiB** | **10 GiB / mo** |
 
 ### Hybrid (`latest` + `today` + `meta` in Firestore; closed months as static JSON on Hosting)
 
-| Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling (after ~2.6 GiB/mo collector) |
+| Metric / day | 100 visitors | 1,000 visitors | 10,000 visitors | Free-tier ceiling (after ~0.66 GiB/mo collector) |
 |---|---:|---:|---:|---|
 | Firestore reads (cached ~2.4/visit + collector) | 3,995 | 6,155 | 27,755 | **~19,200 visitors/day** |
-| Firestore total egress (`154 KB`/visit + ~89 MB/day collector) | **~104 MB** | **~243 MB** | **~1.63 GB** | **~1,700 visitors/day** (`10 GiB/mo`!) |
+| Firestore total egress (`154 KB`/visit + ~23 MB/day collector) | **~38 MB** | **~177 MB** | **~1.56 GB** | **~2,170 visitors/day** (`10 GiB/mo`!) |
 | Hosting transfer (~43 KB blended shell/icons + 2×10.8 KB static `history` ≈ 65 KB/visit) | ~6.5 MB | ~65 MB | **~650 MB** | **~5,500 visitors/day** (`360 MB/day`!) |
 | Hosting deploys/day | 0 (1/mo) | 0 (1/mo) | 0 (1/mo) | never |
 
-*(Previously, before the `FLAT_5SIG` format and daily state egress were counted, the Firestore egress ceiling was estimated at **~4,260 visitors/day**. Counting the ~2.6 GiB/mo collector egress and the larger multi-market payloads brings the free-tier ceiling to **~1,400–1,700 visitors/day** — ~1,000 visitors/day still fits comfortably inside all free quotas.)*
+*(Previously, before the `FLAT_5SIG` format and daily state egress were counted, the Firestore egress ceiling was estimated at **~4,260 visitors/day**. After counting multi-market payloads and adding the finished-day collector cache (`~0.66 GiB/mo` collector egress vs `~2.6 GiB/mo` uncached), the free-tier ceiling is **~1,770–2,170 visitors/day** — ~1,000 visitors/day fits comfortably inside all free quotas.)*
 

@@ -1,4 +1,4 @@
-import type { Firestore } from "firebase-admin/firestore";
+import type { DocumentSnapshot, Firestore } from "firebase-admin/firestore";
 import { priceListId, priceListText } from "../shared/price-list.ts";
 import { computeLeagueSeriesWithSeed, getTrustThresholds } from "../shared/pricing.ts";
 import {
@@ -17,6 +17,7 @@ import {
   buildLatestPayload,
   classifyCategory,
   decodeDocPayload,
+  decodeGz,
   encodeGz,
   filterLeagueMarkets,
   itemDocSlug,
@@ -36,6 +37,11 @@ import {
   type LatestDocPayload,
   type TodayCategoryPayload,
 } from "./schema.ts";
+import {
+  pruneStateDayCache,
+  readStateDayCache,
+  writeStateDayCache,
+} from "./state-day-cache.ts";
 
 const ANCHOR_ID_SET = new Set<string>(ANCHOR_LIST);
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
@@ -51,10 +57,65 @@ export interface IoCounter {
   reads: number;
   writes: number;
   deletes: number;
+  bytesRead: number;
+  stateDayCacheHits: number;
+  stateDayCacheMisses: number;
 }
 
 export function createIoCounter(): IoCounter {
-  return { reads: 0, writes: 0, deletes: 0 };
+  return {
+    reads: 0,
+    writes: 0,
+    deletes: 0,
+    bytesRead: 0,
+    stateDayCacheHits: 0,
+    stateDayCacheMisses: 0,
+  };
+}
+
+function valueBytes(val: unknown): number {
+  if (val === null || val === undefined || typeof val === "boolean") return 1;
+  if (typeof val === "number") return 8;
+  if (typeof val === "string") return Buffer.byteLength(val, "utf8") + 1;
+  if (val instanceof Uint8Array || Buffer.isBuffer(val)) return val.byteLength;
+  if (Array.isArray(val)) {
+    let total = 0;
+    for (const item of val) total += valueBytes(item);
+    return total;
+  }
+  if (typeof val === "object") {
+    let total = 0;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      total += Buffer.byteLength(k, "utf8") + 1 + valueBytes(v);
+    }
+    return total;
+  }
+  return 0;
+}
+
+function snapshotBytes(snap: DocumentSnapshot): number {
+  if (!snap.exists) return 0;
+  const data = snap.data();
+  if (!data) return 0;
+  return Buffer.byteLength(snap.ref.path, "utf8") + valueBytes(data);
+}
+
+function recordRead(io: IoCounter | undefined, snap: DocumentSnapshot): void {
+  if (!io) return;
+  io.reads += 1;
+  io.bytesRead += snapshotBytes(snap);
+}
+
+function recordReads(
+  io: IoCounter | undefined,
+  snaps: readonly DocumentSnapshot[],
+  minReads = 0,
+): void {
+  if (!io) return;
+  io.reads += Math.max(minReads, snaps.length);
+  for (const snap of snaps) {
+    io.bytesRead += snapshotBytes(snap);
+  }
 }
 
 export interface StoreWriteOp {
@@ -252,7 +313,7 @@ export function keepDirectMarketsOnly(markets: readonly RawMarketRecord[]): RawM
 
 export async function readCollectorMeta(db: Firestore, io?: IoCounter): Promise<CollectorMeta> {
   const snap = await db.doc("meta/collector").get();
-  if (io) io.reads += 1;
+  recordRead(io, snap);
   if (!snap.exists) {
     return {
       lastFinishedHour: null,
@@ -286,7 +347,7 @@ export async function acquireLock(
   const ref = db.doc("meta/collector");
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    if (io) io.reads += 1;
+    recordRead(io, snap);
     const data = snap.exists ? (snap.data() as Partial<CollectorMeta>) : {};
     if (
       typeof data.lockOwner === "string" &&
@@ -322,7 +383,7 @@ export async function releaseLock(
   const ref = db.doc("meta/collector");
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    if (io) io.reads += 1;
+    recordRead(io, snap);
     if (!snap.exists) return;
     const data = snap.data() as Partial<CollectorMeta>;
     if (data.lockOwner === owner) {
@@ -342,7 +403,7 @@ export async function recordCollectorError(
   const ref = db.doc("meta/collector");
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    if (io) io.reads += 1;
+    recordRead(io, snap);
     const data = snap.exists ? (snap.data() as Partial<CollectorMeta>) : {};
     const gaps = Array.isArray(data.gaps) ? [...(data.gaps as CollectorGapNote[])] : [];
     if (gapNote) {
@@ -385,6 +446,7 @@ async function loadPriorStateHours(
   beforeHourId: number,
   count: number,
   io?: IoCounter,
+  stateDayCacheDir?: string,
 ): Promise<{
   hours: Array<{ hourId: number; markets: RawMarketRecord[] }>;
   dailyDocs: Map<string, DailyStatePayload>;
@@ -392,32 +454,140 @@ async function loadPriorStateHours(
 }> {
   const slug = leagueSlug(league);
   const days = recentDayKeys(beforeHourId, 8);
-  const dayRefs = days.map((d) => db.doc(`state_hours/${slug}_day_${d}`));
   const metaRef = db.doc(`state_hours/${slug}_meta`);
-  const snaps = await db.getAll(...dayRefs, metaRef);
-  if (io) io.reads += snaps.length;
-
   const dailyDocs = new Map<string, DailyStatePayload>();
   const hours: Array<{ hourId: number; markets: RawMarketRecord[] }> = [];
   const minHour = beforeHourId - count * 3600;
+  let stateMeta: StateMetaPayload | null = null;
 
-  for (let i = 0; i < days.length; i++) {
-    const snap = snaps[i]!;
-    if (!snap.exists) continue;
-    const payload = decodeDocPayload<DailyStatePayload>(snap.data() as Record<string, unknown>);
-    if (!payload) continue;
-    dailyDocs.set(days[i]!, payload);
+  const pushDailyPayload = (day: string, payload: DailyStatePayload): void => {
+    dailyDocs.set(day, payload);
     for (const row of decodeDailyStateHours(league, payload)) {
       if (row.hourId >= minHour && row.hourId < beforeHourId) {
         hours.push(row);
       }
     }
-  }
+  };
 
-  const metaSnap = snaps[days.length]!;
-  const stateMeta = metaSnap.exists
-    ? decodeDocPayload<StateMetaPayload>(metaSnap.data() as Record<string, unknown>)
-    : null;
+  if (!stateDayCacheDir) {
+    const dayRefs = days.map((d) => db.doc(`state_hours/${slug}_day_${d}`));
+    const snaps = await db.getAll(...dayRefs, metaRef);
+    recordReads(io, snaps);
+
+    for (let i = 0; i < days.length; i++) {
+      const snap = snaps[i]!;
+      if (!snap.exists) continue;
+      const payload = decodeDocPayload<DailyStatePayload>(snap.data() as Record<string, unknown>);
+      if (!payload) continue;
+      pushDailyPayload(days[i]!, payload);
+    }
+
+    const metaSnap = snaps[days.length]!;
+    stateMeta = metaSnap.exists
+      ? decodeDocPayload<StateMetaPayload>(metaSnap.data() as Record<string, unknown>)
+      : null;
+  } else {
+    const currentDay = utcDay(beforeHourId);
+    const finishedDays = days.filter((d) => d < currentDay);
+    const cacheLookups = await Promise.all(
+      finishedDays.map(async (day) => ({
+        day,
+        cached: await readStateDayCache(stateDayCacheDir, league, slug, day),
+      })),
+    );
+
+    const cachedDays: Array<{ day: string; updatedAtMs: number; payloadGz: Buffer }> = [];
+    const uncachedDays: string[] = [];
+    for (const row of cacheLookups) {
+      if (row.cached) {
+        cachedDays.push({ day: row.day, ...row.cached });
+      } else {
+        uncachedDays.push(row.day);
+      }
+    }
+
+    const fullRefs = [
+      ...uncachedDays.map((d) => db.doc(`state_hours/${slug}_day_${d}`)),
+      db.doc(`state_hours/${slug}_day_${currentDay}`),
+      metaRef,
+    ];
+    const [maskSnaps, fullSnaps] = await Promise.all([
+      cachedDays.length > 0
+        ? db.getAll(
+            ...cachedDays.map(({ day }) => db.doc(`state_hours/${slug}_day_${day}`)),
+            { fieldMask: ["updatedAtMs"] },
+          )
+        : Promise.resolve([] as DocumentSnapshot[]),
+      db.getAll(...fullRefs),
+    ]);
+    if (maskSnaps.length > 0) recordReads(io, maskSnaps);
+    recordReads(io, fullSnaps);
+
+    const staleDays: string[] = [];
+    const cacheWrites: Array<Promise<void>> = [];
+
+    for (let i = 0; i < cachedDays.length; i++) {
+      const entry = cachedDays[i]!;
+      const maskSnap = maskSnaps[i]!;
+      if (!maskSnap.exists) continue;
+      const remoteUpdatedAtMs = maskSnap.get("updatedAtMs");
+      if (typeof remoteUpdatedAtMs === "number" && remoteUpdatedAtMs === entry.updatedAtMs) {
+        try {
+          const payload = decodeGz<DailyStatePayload>(entry.payloadGz);
+          if (
+            payload &&
+            payload.dayUtc === entry.day &&
+            Array.isArray(payload.ids) &&
+            Array.isArray(payload.hours)
+          ) {
+            pushDailyPayload(entry.day, payload);
+            if (io) io.stateDayCacheHits += 1;
+            continue;
+          }
+        } catch {
+          // Broken cached payload falls through to full Firestore fetch below.
+        }
+      }
+      staleDays.push(entry.day);
+    }
+
+    const handleFullDaySnap = (day: string, snap: DocumentSnapshot, saveToCache: boolean): void => {
+      if (!snap.exists) return;
+      const data = snap.data() as Record<string, unknown>;
+      const payload = decodeDocPayload<DailyStatePayload>(data);
+      if (!payload) return;
+      pushDailyPayload(day, payload);
+      if (saveToCache) {
+        if (io) io.stateDayCacheMisses += 1;
+        const rawGz = data["payloadGz"];
+        const updatedAtMs = data["updatedAtMs"];
+        if (typeof updatedAtMs === "number" && (rawGz instanceof Uint8Array || Buffer.isBuffer(rawGz))) {
+          cacheWrites.push(writeStateDayCache(stateDayCacheDir, league, slug, day, updatedAtMs, rawGz));
+        }
+      }
+    };
+
+    for (let i = 0; i < uncachedDays.length; i++) {
+      handleFullDaySnap(uncachedDays[i]!, fullSnaps[i]!, true);
+    }
+    handleFullDaySnap(currentDay, fullSnaps[uncachedDays.length]!, false);
+
+    const metaSnap = fullSnaps[uncachedDays.length + 1]!;
+    stateMeta = metaSnap.exists
+      ? decodeDocPayload<StateMetaPayload>(metaSnap.data() as Record<string, unknown>)
+      : null;
+
+    if (staleDays.length > 0) {
+      const staleSnaps = await db.getAll(...staleDays.map((d) => db.doc(`state_hours/${slug}_day_${d}`)));
+      recordReads(io, staleSnaps);
+      for (let i = 0; i < staleDays.length; i++) {
+        handleFullDaySnap(staleDays[i]!, staleSnaps[i]!, true);
+      }
+    }
+
+    cacheWrites.push(pruneStateDayCache(stateDayCacheDir, utcDay(beforeHourId - 10 * 24 * 3600)));
+    await Promise.all(cacheWrites);
+  }
 
   // Fill any hour missing from the daily state docs from legacy hourly docs (up to 48h old).
   const haveHours = new Set(hours.map((row) => row.hourId));
@@ -431,7 +601,7 @@ async function loadPriorStateHours(
   }
   if (legacyRefs.length > 0) {
     const legacySnaps = await db.getAll(...legacyRefs);
-    if (io) io.reads += legacySnaps.length;
+    recordReads(io, legacySnaps);
     for (const snap of legacySnaps) {
       if (!snap.exists) continue;
       const d = snap.data() as Record<string, unknown>;
@@ -504,7 +674,7 @@ export async function flushCompletedDay(
     const lSlug = leagueSlug(league);
     const todayRefs = ALL_CATEGORIES.map((cat) => db.doc(`today/${lSlug}_${cat}`));
     const todaySnaps = await db.getAll(...todayRefs);
-    if (io) io.reads += todaySnaps.length;
+    recordReads(io, todaySnaps);
 
     const hoursByItem = new Map<string, Record<string, HourTuple>>();
     for (const snap of todaySnaps) {
@@ -532,7 +702,8 @@ export async function flushCompletedDay(
         db.getAll(...histRefs),
         db.getAll(...dailyRefs),
       ]);
-      if (io) io.reads += histSnaps.length + dailySnaps.length;
+      recordReads(io, histSnaps);
+      recordReads(io, dailySnaps);
 
       for (let j = 0; j < chunk.length; j++) {
         const id = chunk[j]!;
@@ -586,7 +757,7 @@ export async function flushCompletedDay(
   const metaRef = db.doc("meta/collector");
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(metaRef);
-    if (io) io.reads += 1;
+    recordRead(io, snap);
     const prev = snap.exists ? (snap.data() as Partial<CollectorMeta>) : {};
     const prevDay = typeof prev.lastFlushedDay === "string" ? prev.lastFlushedDay : null;
     const nextDay = prevDay === null || dayUtc > prevDay ? dayUtc : prevDay;
@@ -603,6 +774,7 @@ export interface ProcessHourOptions {
   nowMs?: number;
   pruneState?: boolean;
   io?: IoCounter;
+  stateDayCacheDir?: string;
   // Optional in-run cache of recent state_hours to keep catch-up reads minimal.
   stateCache?: Map<string, Array<{ hourId: number; markets: RawMarketRecord[] }>>;
   dailyStateCache?: Map<string, DailyStatePayload>;
@@ -655,6 +827,7 @@ export async function processValidatedHour(
   const nowMs = opts.nowMs ?? Date.now();
   const day = utcDay(hourId);
   const ops: StoreWriteOp[] = [];
+  const completedDayWrites: Array<{ league: string; lSlug: string; day: string; payloadGz: Buffer }> = [];
   const leaguesWritten: string[] = [];
   let flushedDay: string | undefined;
 
@@ -674,7 +847,7 @@ export async function processValidatedHour(
     }
     if (needFetch.length > 0) {
       const snaps = await db.getAll(...needFetch.map((cat) => db.doc(`today/${lSlug}_${cat}`)));
-      if (io) io.reads += snaps.length;
+      recordReads(io, snaps);
       needFetch.forEach((cat, idx) => {
         const snap = snaps[idx];
         if (!snap?.exists) return;
@@ -710,7 +883,14 @@ export async function processValidatedHour(
     let prior = opts.stateCache?.get(league);
     let stateMeta = opts.stateMetaCache?.get(league) ?? null;
     if (!prior) {
-      const loaded = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
+      const loaded = await loadPriorStateHours(
+        db,
+        league,
+        hourId,
+        WINDOW_HOURS - 1,
+        io,
+        opts.stateDayCacheDir,
+      );
       prior = loaded.hours;
       stateMeta = loaded.stateMeta;
       if (opts.dailyStateCache) {
@@ -747,7 +927,7 @@ export async function processValidatedHour(
     let prevLatest: LatestDocPayload | null = opts.latestCache?.get(league) ?? null;
     if (!prevLatest) {
       const prevSnap = await db.doc(`latest/${lSlug}`).get();
-      if (io) io.reads += 1;
+      recordRead(io, prevSnap);
       if (prevSnap.exists) {
         prevLatest = decodeDocPayload<LatestDocPayload>(prevSnap.data() as Record<string, unknown>);
       }
@@ -759,13 +939,17 @@ export async function processValidatedHour(
     let dayState: DailyStatePayload | null = opts.dailyStateCache?.get(dayKey) ?? null;
     if (!dayState) {
       const daySnap = await db.doc(`state_hours/${lSlug}_day_${day}`).get();
-      if (io) io.reads += 1;
+      recordRead(io, daySnap);
       if (daySnap.exists) {
         dayState = decodeDocPayload<DailyStatePayload>(daySnap.data() as Record<string, unknown>);
       }
     }
     const nextDayState = upsertDailyStateHour(dayState, day, hourId, compactState);
+    const nextDayGz = encodeGz(nextDayState);
     opts.dailyStateCache?.set(dayKey, nextDayState);
+    if (opts.stateDayCacheDir && new Date(hourId * 1000).getUTCHours() === 23) {
+      completedDayWrites.push({ league, lSlug, day, payloadGz: nextDayGz });
+    }
     ops.push({
       refPath: `state_hours/${lSlug}_day_${day}`,
       data: {
@@ -773,7 +957,7 @@ export async function processValidatedHour(
         hourId: dayEndHourId(day),
         league,
         updatedAtMs: nowMs,
-        payloadGz: encodeGz(nextDayState),
+        payloadGz: nextDayGz,
       },
     });
     ops.push({
@@ -870,10 +1054,19 @@ export async function processValidatedHour(
   // Commit state_hours + latest + today FIRST, then advance meta/collector.lastFinishedHour.
   await commitOps(db, ops, io);
 
+  if (opts.stateDayCacheDir && completedDayWrites.length > 0) {
+    await Promise.all([
+      ...completedDayWrites.map((w) =>
+        writeStateDayCache(opts.stateDayCacheDir!, w.league, w.lSlug, w.day, nowMs, w.payloadGz),
+      ),
+      pruneStateDayCache(opts.stateDayCacheDir, utcDay(hourId - 10 * 24 * 3600)),
+    ]);
+  }
+
   const metaRef = db.doc("meta/collector");
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(metaRef);
-    if (io) io.reads += 1;
+    recordRead(io, snap);
     const prev = snap.exists ? (snap.data() as Partial<CollectorMeta>) : {};
     const prevHour = typeof prev.lastFinishedHour === "number" ? prev.lastFinishedHour : null;
     const nextLast = prevHour === null || hourId > prevHour ? hourId : prevHour;
@@ -898,7 +1091,7 @@ export async function processValidatedHour(
       .where("hourId", "<", cutoff)
       .limit(100)
       .get();
-    if (io) io.reads += Math.max(1, oldSnaps.size);
+    recordReads(io, oldSnaps.docs, 1);
     if (!oldSnaps.empty) {
       const delBatch = db.batch();
       for (const doc of oldSnaps.docs) delBatch.delete(doc.ref);
@@ -923,6 +1116,7 @@ async function backfillSingleGapHour(
   leagues: readonly string[],
   nowMs: number,
   io?: IoCounter,
+  stateDayCacheDir?: string,
 ): Promise<boolean> {
   const check = validateHourResponse(hourId, rawResponse, leagues);
   if (!check.ok) return false;
@@ -936,7 +1130,14 @@ async function backfillSingleGapHour(
     const leagueMarkets = keepDirectMarketsOnly(filterLeagueMarkets(check.data.markets, league));
     if (leagueMarkets.length === 0) continue;
 
-    const loaded = await loadPriorStateHours(db, league, hourId, WINDOW_HOURS - 1, io);
+    const loaded = await loadPriorStateHours(
+      db,
+      league,
+      hourId,
+      WINDOW_HOURS - 1,
+      io,
+      stateDayCacheDir,
+    );
     const seed = pickSeedBefore(loaded.stateMeta, hourId);
     const { snapshots: series } = computeLeagueSeriesWithSeed(
       [...loaded.hours, { hourId, markets: leagueMarkets }],
@@ -969,7 +1170,8 @@ async function backfillSingleGapHour(
         db.getAll(...histRefs),
         db.getAll(...dailyRefs),
       ]);
-      if (io) io.reads += histSnaps.length + dailySnaps.length;
+      recordReads(io, histSnaps);
+      recordReads(io, dailySnaps);
 
       for (let j = 0; j < chunk.length; j++) {
         const id = chunk[j]!;
@@ -1020,6 +1222,7 @@ export async function retryDueGaps(
     fetchHour: CollectorFetchFn;
     nowMs?: number;
     io?: IoCounter;
+    stateDayCacheDir?: string;
   },
 ): Promise<{ retried: number[]; resolved: number[] }> {
   const nowMs = opts.nowMs ?? Date.now();
@@ -1048,7 +1251,15 @@ export async function retryDueGaps(
       typeof res.data === "object" &&
       Number((res.data as Record<string, unknown>)["next_change_id"]) !== gap.hourId
     ) {
-      const ok = await backfillSingleGapHour(db, gap.hourId, res.data, opts.leagues, nowMs, opts.io);
+      const ok = await backfillSingleGapHour(
+        db,
+        gap.hourId,
+        res.data,
+        opts.leagues,
+        nowMs,
+        opts.io,
+        opts.stateDayCacheDir,
+      );
       if (ok) {
         gap.resolved = true;
         resolved.push(gap.hourId);
@@ -1073,6 +1284,7 @@ export interface RunCatchUpOptions {
   maxHoursPerRun?: number;
   nowMs?: number;
   io?: IoCounter;
+  stateDayCacheDir?: string;
   skipGapRetries?: boolean;
 }
 
@@ -1146,6 +1358,7 @@ export async function runCatchUp(
         fetchHour: opts.fetchHour,
         nowMs,
         io,
+        stateDayCacheDir: opts.stateDayCacheDir,
       });
       resolvedGaps = retried.resolved;
     }
@@ -1263,6 +1476,7 @@ export async function runCatchUp(
         nowMs,
         pruneState: true,
         io,
+        stateDayCacheDir: opts.stateDayCacheDir,
         stateCache,
         dailyStateCache,
         stateMetaCache,

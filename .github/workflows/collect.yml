@@ -34,6 +34,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Compute UTC day cache keys
+        id: state-cache-keys
+        run: |
+          echo "today=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "yesterday=$(date -u -d 'yesterday' +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore finished state days cache
+        id: state-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/state-days
+          key: state-days-v1-${{ steps.state-cache-keys.outputs.today }}
+          restore-keys: |
+            state-days-v1-${{ steps.state-cache-keys.outputs.yesterday }}
+            state-days-v1-
+
       - name: Authenticate to Google Cloud (Workload Identity Federation, no stored key)
         uses: google-github-actions/auth@v2
         with:
@@ -41,9 +58,49 @@ jobs:
           service_account: ${{ secrets.GCP_COLLECTOR_SA }}
 
       - name: Run hourly collector
+        id: run-collector
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
-        run: npm run collect
+          STATE_DAY_CACHE_DIR: .cache/state-days
+        run: |
+          npm run collect | tee "$RUNNER_TEMP/collector.out"
+          processed="$(node -e '
+            const fs = require("node:fs");
+            const lines = fs.readFileSync(process.argv[1], "utf8").trim().split(/\r?\n/);
+            for (let i = lines.length - 1; i >= 0; i--) {
+              const line = lines[i].trim();
+              if (!line.startsWith("{")) continue;
+              try {
+                const d = JSON.parse(line);
+                console.log(Array.isArray(d.processedHours) && d.processedHours.length > 0 ? "true" : "false");
+                process.exit(0);
+              } catch {}
+            }
+            console.log("false");
+          ' "$RUNNER_TEMP/collector.out")"
+          echo "processed=$processed" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to save finished state days cache
+        id: should-save-cache
+        if: steps.state-cache.outputs.cache-hit != 'true' && steps.run-collector.outputs.processed == 'true'
+        run: |
+          yesterday="${{ steps.state-cache-keys.outputs.yesterday }}"
+          hour="$(date -u +%H)"
+          if compgen -G ".cache/state-days/*_day_${yesterday}.bin" > /dev/null; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          elif [ "$hour" != "00" ] && compgen -G ".cache/state-days/*_day_*.bin" > /dev/null; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save finished state days cache
+        continue-on-error: true
+        if: steps.state-cache.outputs.cache-hit != 'true' && steps.should-save-cache.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/state-days
+          key: state-days-v1-${{ steps.state-cache-keys.outputs.today }}
 
   # Every run starts the next one, so prices keep coming when GitHub's schedule does not fire.
   # The pause comes from the wait timer of the "next-collection" environment (repository settings).

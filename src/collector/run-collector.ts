@@ -33,6 +33,7 @@ async function main(): Promise<void> {
   const floorHour = Math.floor(Date.now() / 1000 / 3600) * 3600;
   const defaultStart = floorHour - 2 * 3600;
 
+  const stateDayCacheDir = process.env["STATE_DAY_CACHE_DIR"] ?? ".cache/state-days";
   const io = createIoCounter();
   const summary = await runCatchUp(db, {
     leagues: LEAGUES,
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
     fetchHour: fetchHourFromGgg,
     startHourIfEmpty: defaultStart,
     maxHoursPerRun: 48,
+    stateDayCacheDir: stateDayCacheDir || undefined,
     io,
   });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import {
@@ -12,22 +13,31 @@ import {
 import { deleteApp, getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { computeLeagueSeriesWithSeed, getTrustThresholds } from "../shared/pricing.ts";
 import { ANCHOR_IDS, PAIR_DIV_CHAOS_ID, type RawHourResponse, type RawMarketRecord } from "../shared/types.ts";
 import { checkStoredData } from "./check-data.ts";
 import { ITEMS_OUT_PATH, LEAGUES, PHASE1_META_PATH, RAW_GGG_DIR } from "./config.ts";
 import {
+  buildHourTupleForItem,
+  buildLatestPayload,
+  classifyCategory,
   decodeDocPayload,
   encodeGz,
+  filterLeagueMarkets,
   leagueSlug,
   utcDay,
   type HistoryMonthPayload,
+  type ItemCategory,
   type ItemMeta,
   type LatestDocPayload,
   type TodayCategoryPayload,
 } from "./schema.ts";
+import { readStateDayCache } from "./state-day-cache.ts";
 import {
   acquireLock,
+  buildDailyStatePayload,
   createIoCounter,
+  dayEndHourId,
   encodeStateMarkets,
   flushCompletedDay,
   keepDirectMarketsOnly,
@@ -36,6 +46,7 @@ import {
   releaseLock,
   retryDueGaps,
   runCatchUp,
+  type StateMetaPayload,
 } from "./store.ts";
 
 let testEnv: RulesTestEnvironment;
@@ -537,4 +548,473 @@ test("two consecutive runs on legacy hourly state_hours preserve the full prior 
   const c2 = countDirect(l2);
   assert.ok(c2.div > 100 && c2.chaos > 200 && c2.ex > 200, `Expected Run 2 to keep legacy window, got ${JSON.stringify(c2)} (Run 1 was ${JSON.stringify(c1)})`);
   assert.ok(c2.div >= c1.div * 0.85 && c2.chaos >= c1.chaos * 0.85 && c2.ex >= c1.ex * 0.85);
+});
+
+const CACHE_WINDOW_START = Date.UTC(2026, 11, 23, 0, 0, 0) / 1000;
+const CACHE_TARGET_HOUR = Date.UTC(2026, 11, 30, 11, 0, 0) / 1000; // 12th hour of day 8 (avg day)
+const SEED_UPDATED_MS = (CACHE_TARGET_HOUR + 100) * 1000;
+
+interface RawWindowCache {
+  hours: Map<number, RawHourResponse>;
+}
+
+let cached8Days: RawWindowCache | null = null;
+async function load8DayWindow(): Promise<RawWindowCache> {
+  if (cached8Days) return cached8Days;
+  const hours = new Map<number, RawHourResponse>();
+  for (let h = CACHE_WINDOW_START; h <= CACHE_TARGET_HOUR; h += 3600) {
+    hours.set(h, JSON.parse(await readFile(path.join(RAW_GGG_DIR, `${h}.json`), "utf8")) as RawHourResponse);
+  }
+  cached8Days = { hours };
+  return cached8Days;
+}
+
+async function seedPreTargetWindow(
+  rawWindow: RawWindowCache,
+  endBeforeHour: number,
+  opts?: {
+    omitHour?: number;
+    includeHourOverride?: { hourId: number; data: RawHourResponse; updatedAtMs: number; leagueOnly?: string };
+    updatedAtMs?: number;
+  },
+): Promise<void> {
+  const seedTs = opts?.updatedAtMs ?? SEED_UPDATED_MS;
+  const dayCurrent = utcDay(endBeforeHour);
+  const lastSeededHour = endBeforeHour - 3600;
+  const batchWrites: Array<{ path: string; data: Record<string, unknown> }> = [];
+
+  for (const league of LEAGUES) {
+    const lSlug = leagueSlug(league);
+    const rows: Array<{ hourId: number; markets: RawMarketRecord[] }> = [];
+    for (let h = CACHE_WINDOW_START; h <= lastSeededHour; h += 3600) {
+      if (opts?.omitHour === h) continue;
+      const override =
+        opts?.includeHourOverride?.hourId === h &&
+        (!opts.includeHourOverride.leagueOnly || opts.includeHourOverride.leagueOnly === league)
+          ? opts.includeHourOverride.data
+          : rawWindow.hours.get(h)!;
+      const markets = keepDirectMarketsOnly(filterLeagueMarkets(override.markets, league));
+      if (markets.length > 0) rows.push({ hourId: h, markets });
+    }
+
+    const byDay = new Map<string, Array<{ hourId: number; markets: RawMarketRecord[] }>>();
+    for (const row of rows) {
+      const d = utcDay(row.hourId);
+      const list = byDay.get(d) ?? [];
+      list.push(row);
+      byDay.set(d, list);
+    }
+    for (const [dayUtc, dayRows] of byDay) {
+      const isOverrideDay =
+        opts?.includeHourOverride !== undefined &&
+        utcDay(opts.includeHourOverride.hourId) === dayUtc &&
+        (!opts.includeHourOverride.leagueOnly || opts.includeHourOverride.leagueOnly === league);
+      batchWrites.push({
+        path: `state_hours/${lSlug}_day_${dayUtc}`,
+        data: {
+          dayUtc,
+          hourId: dayEndHourId(dayUtc),
+          league,
+          updatedAtMs: isOverrideDay ? opts!.includeHourOverride!.updatedAtMs : seedTs,
+          payloadGz: encodeGz(buildDailyStatePayload(dayUtc, dayRows)),
+        },
+      });
+    }
+
+    const { snapshots: series, state: endSeed } = computeLeagueSeriesWithSeed(
+      rows,
+      league,
+      getTrustThresholds(league),
+    );
+    const stateMeta: StateMetaPayload = {
+      curr: { hourId: rows[rows.length - 1]!.hourId, seed: endSeed },
+      prev: null,
+    };
+    batchWrites.push({
+      path: `state_hours/${lSlug}_meta`,
+      data: {
+        league,
+        updatedAtMs: seedTs,
+        payloadGz: encodeGz(stateMeta),
+      },
+    });
+    batchWrites.push({
+      path: `latest/${lSlug}`,
+      data: {
+        hourId: rows[rows.length - 1]!.hourId,
+        league,
+        updatedAtMs: seedTs,
+        payloadGz: encodeGz(buildLatestPayload(series.slice(-48), itemsMeta, null)),
+      },
+    });
+
+    const todayByCat = new Map<ItemCategory, TodayCategoryPayload>();
+    for (const s of series.filter((snap) => utcDay(snap.hourId) === dayCurrent)) {
+      const divC = s.anchors.divineInChaos;
+      if (divC && divC.priceInAnchor > 0) {
+        const curr = todayByCat.get("currency") ?? { dayUtc: dayCurrent, league, category: "currency", items: {} };
+        curr.items[PAIR_DIV_CHAOS_ID] = {
+          ...(curr.items[PAIR_DIV_CHAOS_ID] ?? {}),
+          [String(s.hourId)]: [Number(divC.priceInAnchor.toPrecision(5)), Number(divC.itemVolume.toFixed(2)), divC.itemVolume, 2, 1, 0],
+        };
+        todayByCat.set("currency", curr);
+      }
+      for (const id of new Set([...Object.keys(s.items), ...Object.keys(s.gaps)])) {
+        const tuple = buildHourTupleForItem(s, id);
+        if (!tuple) continue;
+        const cat = classifyCategory(id, itemsMeta[id]?.itemClass);
+        const p = todayByCat.get(cat) ?? { dayUtc: dayCurrent, league, category: cat, items: {} };
+        p.items[id] = { ...(p.items[id] ?? {}), [String(s.hourId)]: tuple };
+        todayByCat.set(cat, p);
+      }
+    }
+    for (const [cat, payload] of todayByCat) {
+      batchWrites.push({
+        path: `today/${lSlug}_${cat}`,
+        data: { dayUtc: dayCurrent, league, category: cat, updatedAtMs: seedTs, payloadGz: encodeGz(payload) },
+      });
+    }
+  }
+
+  batchWrites.push({
+    path: "meta/collector",
+    data: {
+      lastFinishedHour: lastSeededHour,
+      lastFlushedDay: "2026-12-29",
+      lastRunUtc: new Date(lastSeededHour * 1000).toISOString(),
+      lastError: null,
+      gaps: [],
+      lockOwner: null,
+      lockExpiresAtMs: null,
+    },
+  });
+
+  for (let i = 0; i < batchWrites.length; i += 200) {
+    const batch = adminDb.batch();
+    for (const op of batchWrites.slice(i, i + 200)) {
+      batch.set(adminDb.doc(op.path), op.data);
+    }
+    await batch.commit();
+  }
+}
+
+async function snapshotOutputs(dayUtc: string): Promise<Map<string, Record<string, unknown>>> {
+  const out = new Map<string, Record<string, unknown>>();
+  for (const col of ["latest", "today"]) {
+    const snaps = await adminDb.collection(col).get();
+    for (const snap of snaps.docs) {
+      out.set(snap.ref.path, snap.data() as Record<string, unknown>);
+    }
+  }
+  for (const league of LEAGUES) {
+    const lSlug = leagueSlug(league);
+    for (const p of [`state_hours/${lSlug}_day_${dayUtc}`, `state_hours/${lSlug}_meta`]) {
+      const snap = await adminDb.doc(p).get();
+      if (snap.exists) out.set(p, snap.data() as Record<string, unknown>);
+    }
+  }
+  return out;
+}
+
+function assertOutputsByteEqual(
+  actual: Map<string, Record<string, unknown>>,
+  expected: Map<string, Record<string, unknown>>,
+): void {
+  assert.deepEqual([...actual.keys()].sort(), [...expected.keys()].sort());
+  for (const [docPath, exp] of expected) {
+    const act = actual.get(docPath)!;
+    assert.deepEqual(Object.keys(act).sort(), Object.keys(exp).sort(), `Keys mismatch at ${docPath}`);
+    for (const k of Object.keys(exp)) {
+      if (Buffer.isBuffer(exp[k])) {
+        assert.equal(Buffer.isBuffer(act[k]), true, `Expected Buffer at ${docPath}.${k}`);
+        assert.equal((act[k] as Buffer).equals(exp[k] as Buffer), true, `Byte mismatch at ${docPath}.${k}`);
+      } else {
+        assert.deepEqual(act[k], exp[k], `Field mismatch at ${docPath}.${k}`);
+      }
+    }
+  }
+}
+
+test("warm state day cache matches no-cache outputs byte-for-byte and cuts bytesRead", { timeout: 120_000 }, async () => {
+  const rawWindow = await load8DayWindow();
+  const targetDay = utcDay(CACHE_TARGET_HOUR);
+  const runNowMs = (CACHE_TARGET_HOUR + 4200) * 1000;
+  const cacheDir = await mkdtemp(path.join(tmpdir(), "divview-state-cache-"));
+
+  try {
+    // Run A: no cache
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR);
+    const ioNoCache = createIoCounter();
+    const resNoCache = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      io: ioNoCache,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    assert.deepEqual(resNoCache.processedHours, [CACHE_TARGET_HOUR]);
+    const outNoCache = await snapshotOutputs(targetDay);
+
+    // Warm the disk cache by running hour target-3600 against pre-(target-3600) state, then restore exact pre-target DB state.
+    await testEnv.clearFirestore();
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR - 3600);
+    const ioCold = createIoCounter();
+    const resCold = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR - 3600,
+      nowMs: runNowMs - 3600 * 1000,
+      io: ioCold,
+      stateDayCacheDir: cacheDir,
+      skipGapRetries: true,
+      fetchHour: async (h) =>
+        h === CACHE_TARGET_HOUR - 3600 ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null },
+    });
+    assert.deepEqual(resCold.processedHours, [CACHE_TARGET_HOUR - 3600]);
+    assert.equal(ioCold.stateDayCacheMisses, 14);
+    assert.equal(ioCold.stateDayCacheHits, 0);
+
+    // Run B: warm cache on exact same pre-target DB state as Run A
+    await testEnv.clearFirestore();
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR);
+    const ioWarm = createIoCounter();
+    const resWarm = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      io: ioWarm,
+      stateDayCacheDir: cacheDir,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    assert.deepEqual(resWarm.processedHours, [CACHE_TARGET_HOUR]);
+    const outWarm = await snapshotOutputs(targetDay);
+
+    assertOutputsByteEqual(outWarm, outNoCache);
+    assert.equal(ioWarm.stateDayCacheHits, 14);
+    assert.equal(ioWarm.stateDayCacheMisses, 0);
+    assert.equal(ioWarm.reads, ioNoCache.reads);
+    assert.equal(ioWarm.writes, ioNoCache.writes);
+
+    const savedPct = (((ioNoCache.bytesRead - ioWarm.bytesRead) / ioNoCache.bytesRead) * 100).toFixed(1);
+    console.log(
+      `8-day real hourly run (SC+HC) bytesRead: noCache=${ioNoCache.bytesRead} B (reads=${ioNoCache.reads}, writes=${ioNoCache.writes}), ` +
+        `cold=${ioCold.bytesRead} B (misses=${ioCold.stateDayCacheMisses}), ` +
+        `warm=${ioWarm.bytesRead} B (reads=${ioWarm.reads}, hits=${ioWarm.stateDayCacheHits}, saved=${savedPct}%)`,
+    );
+    assert.ok(
+      ioWarm.bytesRead < ioNoCache.bytesRead * 0.35,
+      `Expected warm bytesRead < 35% of noCache (${ioWarm.bytesRead} vs ${ioNoCache.bytesRead})`,
+    );
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("gap retry invalidates cached finished day and next run uses the new version", { timeout: 120_000 }, async () => {
+  const rawWindow = await load8DayWindow();
+  const hGap = Date.UTC(2026, 11, 27, 12, 0, 0) / 1000;
+  const gapDay = "2026-12-27";
+  const targetDay = utcDay(CACHE_TARGET_HOUR);
+  const gapRetryMs = SEED_UPDATED_MS + 10_000;
+  const runNowMs = (CACHE_TARGET_HOUR + 4200) * 1000;
+  const markerItemId = "Metadata/Items/Currency/CurrencyGapTestMarker";
+  const sc = LEAGUES[0];
+  const scSlug = leagueSlug(sc);
+
+  const gapBase = rawWindow.hours.get(hGap)!;
+  const gapWithMarker: RawHourResponse = {
+    next_change_id: gapBase.next_change_id,
+    markets: [
+      ...gapBase.markets,
+      {
+        league: sc,
+        market_id: `${markerItemId}|${ANCHOR_IDS.DIVINE}`,
+        market_pair: [markerItemId, ANCHOR_IDS.DIVINE],
+        volume_traded: { [markerItemId]: 50, [ANCHOR_IDS.DIVINE]: 100 },
+      },
+    ],
+  };
+
+  const cacheDir = await mkdtemp(path.join(tmpdir(), "divview-gap-cache-"));
+  try {
+    // Seed with hGap missing and warm disk cache with that stale version.
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR - 3600, { omitHour: hGap });
+    await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR - 3600,
+      nowMs: runNowMs - 3600 * 1000,
+      stateDayCacheDir: cacheDir,
+      skipGapRetries: true,
+      fetchHour: async (h) =>
+        h === CACHE_TARGET_HOUR - 3600 ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null },
+    });
+    const staleEntry = await readStateDayCache(cacheDir, sc, scSlug, gapDay);
+    assert.ok(staleEntry !== null && staleEntry.updatedAtMs === SEED_UPDATED_MS);
+
+    // Prepare exact pre-target state with hGap missing, then run gap retry WITHOUT touching cacheDir.
+    await testEnv.clearFirestore();
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR, { omitHour: hGap });
+    await adminDb.doc("meta/collector").set(
+      {
+        gaps: [
+          {
+            hourId: hGap,
+            reason: "missing_404",
+            firstSeenUtc: new Date(hGap * 1000).toISOString(),
+            lastRetryUtc: new Date(hGap * 1000).toISOString(),
+            attempts: 1,
+          },
+        ],
+      },
+      { merge: true },
+    );
+    const retryRes = await retryDueGaps(adminDb, {
+      leagues: [sc],
+      nowMs: gapRetryMs,
+      fetchHour: async (h) => (h === hGap ? { status: 200, data: gapWithMarker } : { status: 404, data: null }),
+    });
+    assert.deepEqual(retryRes.resolved, [hGap]);
+    const stillStale = await readStateDayCache(cacheDir, sc, scSlug, gapDay);
+    assert.ok(stillStale !== null && stillStale.updatedAtMs === SEED_UPDATED_MS);
+
+    // Next run with stale cache must notice updatedAtMs changed and pull the new version.
+    const ioAfterGap = createIoCounter();
+    const resAfterGap = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      io: ioAfterGap,
+      stateDayCacheDir: cacheDir,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    assert.deepEqual(resAfterGap.processedHours, [CACHE_TARGET_HOUR]);
+    assert.ok(ioAfterGap.stateDayCacheMisses >= 1);
+    const refreshedEntry = await readStateDayCache(cacheDir, sc, scSlug, gapDay);
+    assert.ok(refreshedEntry !== null && refreshedEntry.updatedAtMs === gapRetryMs);
+
+    const outAfterGap = await snapshotOutputs(targetDay);
+    const latestAfterGap = decodeDocPayload<LatestDocPayload>(outAfterGap.get(`latest/${scSlug}`));
+    assert.ok(latestAfterGap?.items.some((it) => it.id === markerItemId), "Expected marker item from gap retry in latest");
+
+    // Compare byte-for-byte against a fresh no-cache run on the exact same post-gap DB state.
+    await testEnv.clearFirestore();
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR, { omitHour: hGap });
+    await adminDb.doc("meta/collector").set(
+      {
+        gaps: [
+          {
+            hourId: hGap,
+            reason: "missing_404",
+            firstSeenUtc: new Date(hGap * 1000).toISOString(),
+            lastRetryUtc: new Date(hGap * 1000).toISOString(),
+            attempts: 1,
+          },
+        ],
+      },
+      { merge: true },
+    );
+    const retryRes2 = await retryDueGaps(adminDb, {
+      leagues: [sc],
+      nowMs: gapRetryMs,
+      fetchHour: async (h) => (h === hGap ? { status: 200, data: gapWithMarker } : { status: 404, data: null }),
+    });
+    assert.deepEqual(retryRes2.resolved, [hGap]);
+    await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    const outNoCachePostGap = await snapshotOutputs(targetDay);
+    assertOutputsByteEqual(outAfterGap, outNoCachePostGap);
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("broken state day cache files are ignored and overwritten", { timeout: 120_000 }, async () => {
+  const rawWindow = await load8DayWindow();
+  const targetDay = utcDay(CACHE_TARGET_HOUR);
+  const runNowMs = (CACHE_TARGET_HOUR + 4200) * 1000;
+  const sc = LEAGUES[0];
+  const scSlug = leagueSlug(sc);
+  const cacheDir = await mkdtemp(path.join(tmpdir(), "divview-broken-cache-"));
+
+  try {
+    // Baseline without cache.
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR);
+    await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    const outNoCache = await snapshotOutputs(targetDay);
+
+    // Prepare 3 distinct corruptions for SC finished days.
+    await writeFile(path.join(cacheDir, `${scSlug}_day_2026-12-23.bin`), "not valid cache data");
+
+    const fakeGz = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0xfd, 0xfc]);
+    const wrongLeagueHeader = JSON.stringify({
+      v: 1,
+      league: LEAGUES[1],
+      dayUtc: "2026-12-24",
+      updatedAtMs: SEED_UPDATED_MS,
+      payloadBytes: fakeGz.length,
+    });
+    await writeFile(
+      path.join(cacheDir, `${scSlug}_day_2026-12-24.bin`),
+      Buffer.concat([Buffer.from(`${wrongLeagueHeader}\n`, "utf8"), fakeGz]),
+    );
+
+    const corruptGzHeader = JSON.stringify({
+      v: 1,
+      league: sc,
+      dayUtc: "2026-12-25",
+      updatedAtMs: SEED_UPDATED_MS,
+      payloadBytes: fakeGz.length,
+    });
+    await writeFile(
+      path.join(cacheDir, `${scSlug}_day_2026-12-25.bin`),
+      Buffer.concat([Buffer.from(`${corruptGzHeader}\n`, "utf8"), fakeGz]),
+    );
+
+    await testEnv.clearFirestore();
+    await seedPreTargetWindow(rawWindow, CACHE_TARGET_HOUR);
+    const ioBroken = createIoCounter();
+    const res = await runCatchUp(adminDb, {
+      leagues: LEAGUES,
+      itemsMeta,
+      startHourIfEmpty: CACHE_TARGET_HOUR,
+      nowMs: runNowMs,
+      io: ioBroken,
+      stateDayCacheDir: cacheDir,
+      skipGapRetries: true,
+      fetchHour: async (h) => (h === CACHE_TARGET_HOUR ? { status: 200, data: rawWindow.hours.get(h)! } : { status: 404, data: null }),
+    });
+    assert.deepEqual(res.processedHours, [CACHE_TARGET_HOUR]);
+    assert.equal(ioBroken.stateDayCacheMisses, 14);
+    assert.equal(ioBroken.stateDayCacheHits, 0);
+
+    const outWithBrokenCache = await snapshotOutputs(targetDay);
+    assertOutputsByteEqual(outWithBrokenCache, outNoCache);
+
+    for (const d of ["2026-12-23", "2026-12-24", "2026-12-25"]) {
+      const repaired = await readStateDayCache(cacheDir, sc, scSlug, d);
+      assert.ok(repaired !== null && repaired.updatedAtMs === SEED_UPDATED_MS, `Expected ${d} cache repaired`);
+    }
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true });
+  }
 });

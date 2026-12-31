@@ -2,6 +2,7 @@ node_modules/
 dist/
 data/raw/
 .firebase/
+.cache/
 .env
 .env.*
 *serviceAccount*.json
