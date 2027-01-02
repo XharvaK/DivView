@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isLate, latestValidUntilSec, nextDueSec, oldPricesNote, retryDelaySec } from "./freshness.ts";
+import { canReuseLatest, isLate, latestValidUntilSec, nextDueSec, oldPricesNote, retryDelaySec } from "./freshness.ts";
 import { ANCHOR_IDS } from "./types.ts";
 import { betterRoute, changeIn, invertChange, fromExalted, priceIn, sortPriceInEx, type AnchorQuotes } from "./units.ts";
 
@@ -72,6 +72,21 @@ test("latest prices are reused only until newer ones can exist", () => {
   assert.equal(latestValidUntilSec(h, nextDueSec(h) + 4 * 3600), nextDueSec(h) + 4 * 3600 + 600);
   assert.equal(isLate(h, h + 3600 + 2 * 3600), false);
   assert.equal(isLate(h, h + 3600 + 4 * 3600), true);
+});
+
+test("a saved copy never keeps a page on old prices", () => {
+  const h = 1798635600; // 30 Dec 2026, 13:00-14:00 UTC
+  const now = h + 59 * 3600;
+  // Saved with the clock a week ahead: not reused, neither by a new page nor by an open one.
+  for (const firstLook of [true, false]) assert.equal(canReuseLatest(h, now + 7 * 86400, now, firstLook), false);
+  // Hours late, a new page asks for itself. An open one waits 10 minutes between two questions.
+  assert.equal(canReuseLatest(h, now - 60, now, true), false);
+  assert.equal(canReuseLatest(h, now - 60, now, false), true);
+  assert.equal(canReuseLatest(h, now - 601, now, false), false);
+  // While nothing newer can exist, every page shares the copy.
+  const fresh = h + 3600 + 900;
+  assert.equal(canReuseLatest(h, fresh - 600, fresh, true), true);
+  assert.equal(canReuseLatest(h, Number.NaN, fresh, true), false);
 });
 
 test("old prices are called late only after a recent answer said so", () => {

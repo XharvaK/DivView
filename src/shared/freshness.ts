@@ -23,6 +23,18 @@ export function isLate(hourId: number, nowSec: number): boolean {
   return nowSec - (hourId + 3600) > 3 * 3600;
 }
 
+/**
+ * Whether a saved copy of `latest` will do instead of asking the server. `firstLook`: the page was just
+ * opened and has no answer of its own yet.
+ */
+export function canReuseLatest(hourId: number, fetchedAtSec: number, nowSec: number, firstLook: boolean): boolean {
+  // Saved while the computer's clock was ahead. It would count as new until that time really comes.
+  if (!(fetchedAtSec <= nowSec)) return false;
+  // Opening the page again has to help when prices look old, whatever is wrong with the copy.
+  if (firstLook && isLate(hourId, nowSec)) return false;
+  return nowSec < latestValidUntilSec(hourId, fetchedAtSec);
+}
+
 /** What asking the server for `latest` has led to so far. */
 export interface LatestCheck {
   /** Unix seconds of the last answer, 0 before the first one. */
@@ -44,7 +56,7 @@ export function oldPricesNote(
   nowSec: number,
 ): "none" | "checking" | "offline" | "late" {
   if (!isLate(hourId, nowSec)) return "none";
-  if (nowSec - check.answeredSec <= ANSWER_COUNTS_SEC) return "late";
+  if (Math.abs(nowSec - check.answeredSec) <= ANSWER_COUNTS_SEC) return "late";
   // The first request after waking up often fails, because the network is not back yet.
   return check.failures >= 2 ? "offline" : "checking";
 }

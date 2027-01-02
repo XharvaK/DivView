@@ -1,4 +1,4 @@
-import { latestValidUntilSec, type LatestCheck } from "../shared/freshness.ts";
+import { canReuseLatest, type LatestCheck } from "../shared/freshness.ts";
 import { FLAG_MULTI_MARKET, isOrbId } from "../shared/units.ts";
 import {
   LEAGUE_CONFIG,
@@ -142,7 +142,7 @@ export async function fetchLatest(
   const nowSec = Date.now() / 1000;
   if (!bypassCache) {
     const hit = readCache<LatestDocPayload>(path);
-    if (hit && nowSec < latestValidUntilSec(hit.data.hourId, Number(hit.tag))) {
+    if (hit && canReuseLatest(hit.data.hourId, Number(hit.tag), nowSec, answeredSec[league] === 0)) {
       answeredSec[league] = Number(hit.tag);
       return hit.data;
     }
