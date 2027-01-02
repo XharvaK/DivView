@@ -1,5 +1,6 @@
 import path from "node:path";
-import { defineConfig, type Connect } from "vite";
+import { defineConfig, type Connect, type Plugin } from "vite";
+import { VERSION_FILE, isVersioned } from "./src/shared/version.ts";
 
 const cleanUrlMiddleware: Connect.NextHandleFunction = (req, _res, next) => {
   const raw = req.url ?? "/";
@@ -40,11 +41,24 @@ const cleanUrlsPlugin = {
   },
 };
 
+/** Lets open tabs find out that a newer version is deployed, see src/web/update.ts. */
+const versionPlugin: Plugin = {
+  name: "divview-version",
+  apply: "build",
+  generateBundle: {
+    order: "post",
+    handler(_options, bundle) {
+      const files = Object.keys(bundle).filter(isVersioned).sort();
+      this.emitFile({ type: "asset", fileName: VERSION_FILE, source: JSON.stringify(files) });
+    },
+  },
+};
+
 export default defineConfig({
   root: "web",
   publicDir: "../public",
   envDir: "..",
-  plugins: [cleanUrlsPlugin],
+  plugins: [cleanUrlsPlugin, versionPlugin],
   build: {
     outDir: "../dist",
     emptyOutDir: true,

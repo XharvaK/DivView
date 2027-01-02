@@ -608,6 +608,7 @@ keepFresh({
   onNew: renewLatest,
   failed: () => failed,
   retry: () => void init(),
+  busy: () => (item !== null && amount !== 1) || (chart?.measures ?? false),
 });
 
 void init();

@@ -174,6 +174,11 @@ export class CandleChart {
     return this.isArmed;
   }
 
+  /** Whether a move is measured, or about to be. */
+  get measures(): boolean {
+    return this.isArmed || this.measure !== null;
+  }
+
   arm(on: boolean): void {
     this.isArmed = on;
     if (on) this.measure = null;
